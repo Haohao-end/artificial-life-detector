@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Artificial Life Detector — Cellular Automata Laboratory</title>
+  <script type="module" src="/src/main.ts"></script>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <h1>Artificial Life Detector</h1>
+      <p class="subtitle">Investigating copying versus self-construction in cellular automata</p>
+    </header>
+
+    <main>
+      <section class="sidebar">
+        <div class="panel">
+          <h2>World Settings</h2>
+          <label>
+            Width
+            <input type="number" id="width" value="64" min="4" max="512">
+          </label>
+          <label>
+            Height
+            <input type="number" id="height" value="64" min="4" max="512">
+          </label>
+          <label>
+            Boundary
+            <select id="boundary">
+              <option value="0">Quiescent</option>
+              <option value="1">Wrap</option>
+            </select>
+          </label>
+          <label>
+            Initial density
+            <input type="range" id="density" min="0" max="100" value="30">
+            <span id="density-val">30%</span>
+          </label>
+          <button id="create-world">Create World</button>
+        </div>
+
+        <div class="panel">
+          <h2>Rule Settings</h2>
+          <label>
+            Rule Type
+            <select id="rule-type">
+              <option value="majority">Majority Rule</option>
+              <option value="parity">Parity Rule (XOR)</option>
+              <option value="custom">Custom Rule Table</option>
+            </select>
+          </label>
+          <label>
+            States
+            <input type="number" id="states" value="3" min="2" max="256">
+          </label>
+          <div id="rule-tabs">
+            <button class="tab active" data-tab="simulation">Simulation</button>
+            <button class="tab" data-tab="experiments">Experiments</button>
+          </div>
+
+          <div id="tab-simulation" class="tab-content active">
+            <button id="step-one">Step</button>
+            <button id="step-many">Step ×10</button>
+            <button id="step-auto">Auto</button>
+            <div class="auto-controls">
+              <label>Speed <input type="range" id="speed" min="1" max="100" value="50"></label>
+              <button id="step-stop">Stop</button>
+            </div>
+          </div>
+
+          <div id="tab-experiments" class="tab-content">
+            <div class="experiment-section">
+              <h3>Prove Self-Reproduction</h3>
+              <p class="hint">Select a parent region on the canvas first.</p>
+              <div class="form-grid">
+                <label>Parent X <input type="number" id="px" value="20"></label>
+                <label>Parent Y <input type="number" id="py" value="20"></label>
+                <label>Parent W <input type="number" id="pw" value="4"></label>
+                <label>Parent H <input type="number" id="ph" value="4"></label>
+                <label>Code Region X <input type="number" id="tx" value="20"></label>
+                <label>Code Region Y <input type="number" id="ty" value="20"></label>
+                <label>Code Region W <input type="number" id="tw" value="2"></label>
+                <label>Code Region H <input type="number" id="th" value="4"></label>
+                <label>Machine X <input type="number" id="mx" value="22"></label>
+                <label>Machine Y <input type="number" id="my" value="20"></label>
+                <label>Machine W <input type="number" id="mw" value="2"></label>
+                <label>Machine H <input type="number" id="mh" value="4"></label>
+              </div>
+              <div class="form-grid">
+                <label>k <input type="number" id="k-param" value="5"></label>
+                <label>c <input type="number" id="c-param" value="100"></label>
+                <label>Perturbations <input type="number" id="perturb" value="16"></label>
+                <label>Max Descendants <input type="number" id="max-desc" value="16"></label>
+                <label>Max Time <input type="number" id="max-time" value="10"></label>
+              </div>
+              <button id="run-verify" class="primary">Run S1–S4 Verification</button>
+              <div id="verdict" class="verdict"></div>
+            </div>
+
+            <div class="experiment-section">
+              <h3>Region Heritability</h3>
+              <div class="form-grid">
+                <label>Region X <input type="number" id="hx" value="20"></label>
+                <label>Region Y <input type="number" id="hy" value="20"></label>
+                <label>Region W <input type="number" id="hw" value="4"></label>
+                <label>Region H <input type="number" id="hh" value="4"></label>
+                <label>Desc. Shift X <input type="number" id="hsx" value="0"></label>
+                <label>Desc. Shift Y <input type="number" id="hsy" value="0"></label>
+                <label>Descendant Time <input type="number" id="htime" value="5"></label>
+              </div>
+              <div class="form-grid">
+                <label>k <input type="number" id="hk" value="5"></label>
+                <label>Perturbations <input type="number" id="hperturb" value="16"></label>
+              </div>
+              <button id="run-heritability">Run Heritability Test</button>
+              <div id="heritability-result" class="heritability-result"></div>
+            </div>
+
+            <div class="experiment-section">
+              <h3>Compression Bounds</h3>
+              <p class="hint">Test algorithmic complexity upper bounds on arbitrary byte data.</p>
+              <button id="run-compression">Run Compression Bounds</button>
+              <div id="compression-result" class="compression-result"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Evidence</h2>
+          <div id="evidence"></div>
+        </div>
+      </section>
+
+      <section class="viewport">
+        <div class="canvas-container">
+          <canvas id="world-canvas" width="640" height="640"></canvas>
+          <div id="overlay">
+            <span id="overlay-label">Click to select parent region</span>
+          </div>
+        </div>
+        <div class="stats">
+          <div id="stat-generation">Generation: 0</div>
+          <div id="stat-live">Live cells: 0</div>
+          <div id="stat-delimited">Delimited boxes: 0</div>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

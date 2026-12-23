@@ -1,0 +1,17 @@
+{
+  "name": "artificial-life-detector",
+  "type": "module",
+  "description": "A scientific laboratory for investigating copying versus self-construction in cellular automata.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "files": [
+    "artificial_life_detector_bg.wasm",
+    "artificial_life_detector.js",
+    "artificial_life_detector.d.ts"
+  ],
+  "main": "artificial_life_detector.js",
+  "types": "artificial_life_detector.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
