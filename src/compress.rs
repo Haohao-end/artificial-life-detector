@@ -15,7 +15,7 @@
 
 /// Small constant absorbing the fixed decompressor cost for the byte-RLE
 /// encoding.
-const C_RLE: usize = 32;
+pub(crate) const C_RLE: usize = 32;
 
 /// Small constant absorbing the fixed decompressor cost for the LZ77
 /// encoding.
@@ -50,7 +50,7 @@ pub fn lz77_length_bound(data: &[u8]) -> usize {
 }
 
 /// Run-length encode a byte string as `(value, count)` pairs.
-fn run_length_encode(data: &[u8]) -> Vec<u8> {
+pub(crate) fn run_length_encode(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len().div_ceil(2));
     let mut i = 0;
     while i < data.len() {

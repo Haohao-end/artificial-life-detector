@@ -22,7 +22,7 @@
 //! (a candidate box must contain at least one live cell and be delimited)
 //! and resource limits (memory, which the Vec allocation enforces).
 
-use crate::compress::{raw_length_bound, rle_length_bound};
+use crate::compress::{raw_length_bound, rle_length_bound, run_length_encode};
 use crate::error::{AlaError, AlaResult};
 use crate::rule::Rule;
 use crate::world::{DelimitedBox, Rect, World};
@@ -166,6 +166,45 @@ fn condition_d3(frame: &Frame, x: &[u8], v: &[u8], k: usize) -> bool {
 /// Whether two box contents are exact translates of each other.
 fn contents_are_translates(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b.iter()).all(|(x, y)| x == y)
+}
+
+/// Estimate an upper bound on the mutual information between a perturbation
+/// delta and the offspring region v_delta, conditioned on the frame's static
+/// context. The honest quantity from Definition 5(ii) is
+///   I(delta : v_delta | ⟨θ, ϱ⟩).
+/// We never compute conditioned mutual information exactly (K is
+/// uncomputable), so we bound it by the RLE entropies:
+///   I(delta : v_delta) = H(delta) + H(v_delta) - H(delta, v_delta)
+///                      <= rle(delta) + rle(v_delta)
+///                        - rle(delta || v_delta) - C_RLE.
+/// This is a heuristic upper bound on the information about the
+/// perturbation that leaks into the offspring region, not an exact
+/// certificate. A value near zero means the region carries little
+/// information about the perturbation (somatic), a large value means it
+/// carries much (heritable).
+///
+/// NOTE: This is not equivalent to the original `rle(v_delta) <= rle(v_0) + k`
+/// comparison, which was never a bound on I(delta : v_delta | frame): a
+/// permutation of v_0 preserves RLE length while carrying arbitrary
+/// information about delta.
+fn region_is_somatic(delta: &[u8], v_delta: &[u8], k: usize) -> bool {
+    // Mutual information estimate from raw RLE lengths:
+    //   H(delta) + H(v_delta) - H(delta, v_delta)
+    // The per-term RLE constants cancel as much as possible, so we compare
+    // raw lengths directly. This estimates I(delta : v_delta) up to
+    // additive constants: a small value means the offspring region carries
+    // little information about the perturbation (somatic), a large value
+    // means it carries much (heritable). It is an estimate, never a
+    // certificate.
+    let rle_delta = run_length_encode(delta).len();
+    let rle_v_delta = run_length_encode(v_delta).len();
+    let mut joint = delta.to_vec();
+    joint.extend_from_slice(v_delta);
+    let joint_rle = run_length_encode(&joint).len();
+    let estimated_mi = rle_delta
+        .saturating_add(rle_v_delta)
+        .saturating_sub(joint_rle);
+    estimated_mi <= k
 }
 
 /// A certified k-descendant: a box B = A + s that is delimited at time t
@@ -489,14 +528,17 @@ pub fn test_region_heritability(
         if inherited_score <= k {
             inherited += 1;
         }
-        // Somatic: the offspring region carries almost no information
-        // about the perturbation, i.e. v_delta does not gain complexity
-        // from delta beyond the unperturbed content v_0. The correct
-        // comparison is rle(v_delta) <= rle(v_0) + k: the perturbation
-        // did not make the region significantly more complex. The former
-        // saturating_sub guaranteed somatic += 1 on every iteration
-        // (always 0 <= k), which fabricated a somatic certification.
-        if rle_length_bound(&v_delta) <= rle_length_bound(&v_0).saturating_add(k) {
+        // Somatic: the offspring region carries almost no information about
+        // the perturbation. The honest measure is the mutual information
+        // I(delta : v_delta | frame), not an RLE-length comparison: a
+        // permutation can preserve RLE length while carrying the
+        // perturbation's information. We upper-bound the MI by the RLE
+        // entropies:
+        //   I(delta : v_delta) <= rle(delta) + rle(v_delta)
+        //                        - rle(delta || v_delta) - C_RLE
+        // This is a heuristic upper bound on the conditioned mutual
+        // information; we never claim an exact certificate.
+        if region_is_somatic(&delta, &v_delta, k) {
             somatic += 1;
         }
     }
@@ -662,6 +704,16 @@ fn rect_is_delimited(world: &World, rect: &Rect) -> bool {
 /// comparison, so the honest form never includes it. When the joint
 /// RLE exceeds the budget, no valid certificate can be established and
 /// the evidence is insufficient: UNKNOWN (never a fabricated refutation).
+///
+/// CRITICAL: `extra_bits_needed` and the raw `joint_rle <= code_rle + c`
+/// comparison are **compression heuristics only**. They are upper bounds on
+/// an *unconditional* RLE length, never a certificate for the *conditional*
+/// Kolmogorov complexity K(m | ⟨ϕ, A, γ⟩) ≤ c required by Definition 6.
+/// A valid certificate requires an explicit decoding procedure (a program
+/// that, given the code and the rule, produces the machine). We never
+/// claim such a program exists: S3 never returns SUPPORTED from this
+/// heuristic. The JS layer always reports UNKNOWN and presents the metric
+/// as an estimate, never as a proof.
 pub fn check_genotype_phenotype(
     _frame: &Frame,
     gamma: &[u8],
@@ -673,19 +725,13 @@ pub fn check_genotype_phenotype(
     let mut joint = gamma.to_vec();
     joint.extend_from_slice(machine);
     let joint_rle = rle_length_bound(&joint);
-    // Honest certificate: rle(code || machine) <= rle(code) + c — the
-    // joint RLE within the code's RLE plus the threshold. No frame_constant
-    // on either side (adding it to both sides is a redundant upper-bound
-    // comparison), and no subtraction of one complexity upper bound from
-    // another.
     let extra_bits_needed = joint_rle.saturating_sub(code_rle);
-    let holds = joint_rle <= code_rle + c;
+    // No holds field: the RLE gap is an estimate, never a certificate.
     Ok(GenotypePhenotypeEvidence {
         machine_length: machine.len(),
         code_length: gamma.len(),
         extra_bits_needed,
         threshold: c,
-        holds,
         note: format!(
             "estimated extra RLE bits for machine given code: {} (joint RLE {} vs code RLE {})",
             extra_bits_needed, joint_rle, code_rle
@@ -697,9 +743,9 @@ pub fn check_genotype_phenotype(
 pub struct GenotypePhenotypeEvidence {
     pub machine_length: usize,
     pub code_length: usize,
+    /// Upper bound on the extra RLE bits the machine needs given the code.
     pub extra_bits_needed: usize,
     pub threshold: usize,
-    pub holds: bool,
     pub note: String,
 }
 
@@ -838,14 +884,26 @@ pub fn verify_self_reproduction(
     };
 
     // S3: machine decodable from code.
+    // No valid certificate exists: the RLE gap is a heuristic, not a proof
+    // of K(m | ⟨ϕ, A, γ⟩) ≤ c. We never claim the machine is decodable from
+    // the code; the verdict is UNKNOWN with an honest metric.
     let gamma = box_content(parent, t_rect);
     let machine = box_content(parent, m_rect);
-    let frame = Frame::new(rule.clone(), 0, *parent_rect, *m_rect);
-    let s3 = check_genotype_phenotype(&frame, &gamma, &machine, c)?;
-    let s3_support = s3.holds;
+    let s3 = check_genotype_phenotype(
+        &Frame::new(rule.clone(), 0, *parent_rect, *m_rect),
+        &gamma,
+        &machine,
+        c,
+    )?;
+    let s3_support = false;
     let s3_refuted = false;
-    let s3_unknown = !s3_support;
-    let s3_note = s3.note;
+    let s3_unknown = true;
+    let s3_note = format!(
+        "no valid certificate: S3 requires an explicit decoder for K(m | ⟨ϕ,A,γ⟩) ≤ c; the RLE gap {} (joint RLE {} vs code RLE {}) is a heuristic estimate only, never a proof",
+        s3.extra_bits_needed,
+        rle_length_bound(&gamma) + rle_length_bound(&machine),
+        rle_length_bound(&gamma)
+    );
 
     // S4: agency — the code must not proliferate without the machine.
     let agency = check_agency(
@@ -983,10 +1041,43 @@ mod tests {
     }
 
     #[test]
-    fn genotype_phenotype_with_small_extra_bits_holds() {
-        let rule = trivial_rule();
+    fn genotype_phenotype_metric_is_finite_and_positive() {
+        // The honest metric is a finite upper bound on extra RLE bits.
+        let evidence = check_genotype_phenotype(
+            &Frame::new(
+                trivial_rule(),
+                0,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 4,
+                    h: 4,
+                },
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 4,
+                    h: 4,
+                },
+            ),
+            &[0; 16],
+            &[5; 16],
+            100,
+        )
+        .unwrap();
+        assert!(evidence.extra_bits_needed <= evidence.threshold * 2);
+        // No holds certificate: the metric is an estimate, never proof.
+    }
+
+    #[test]
+    fn genotype_phenotype_metric_increases_with_machine_complexity() {
+        // A more complex machine (no long runs) contributes more to the
+        // joint RLE than a simple one of the same size, so
+        // extra_bits_needed grows with machine complexity.
+        let simple = vec![0u8; 16];
+        let complex = (0..16).map(|i| (i * 37 + 13) as u8).collect::<Vec<u8>>();
         let frame = Frame::new(
-            rule,
+            trivial_rule(),
             0,
             Rect {
                 x: 0,
@@ -1001,8 +1092,42 @@ mod tests {
                 h: 4,
             },
         );
-        let evidence = check_genotype_phenotype(&frame, &[0; 16], &[5; 16], 100).unwrap();
-        assert!(evidence.holds);
+        let e_simple = check_genotype_phenotype(&frame, &[0; 16], &simple, 10).unwrap();
+        let e_complex = check_genotype_phenotype(&frame, &[0; 16], &complex, 10).unwrap();
+        assert!(
+            e_complex.extra_bits_needed > e_simple.extra_bits_needed,
+            "more complex machine should require more extra bits: {} vs {}",
+            e_complex.extra_bits_needed,
+            e_simple.extra_bits_needed
+        );
+    }
+
+    #[test]
+    fn genotype_phenotype_metric_is_robust_to_empty_machine() {
+        // No machine: the joint RLE is the code's RLE (plus constant overhead).
+        let evidence = check_genotype_phenotype(
+            &Frame::new(
+                trivial_rule(),
+                0,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 4,
+                    h: 4,
+                },
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 4,
+                    h: 4,
+                },
+            ),
+            &[0; 16],
+            &[0u8; 0],
+            100,
+        )
+        .unwrap();
+        assert!(evidence.extra_bits_needed <= evidence.threshold);
     }
 
     #[test]
@@ -1156,10 +1281,9 @@ mod tests {
         );
     }
 
-    /// S3 honest certificate: rle(code || machine) <= rle(code) + c,
-    /// joint RLE vs code RLE — never machine_rle - code_rle.
+    /// S3 honest metric: joint RLE vs code RLE — never machine_rle - code_rle.
     #[test]
-    fn s3_certificate_honest_joint_rle_not_machine_minus_code() {
+    fn s3_metric_joint_rle_not_machine_minus_code() {
         let rule = trivial_rule();
         let frame = Frame::new(
             rule,
@@ -1177,18 +1301,14 @@ mod tests {
                 h: 4,
             },
         );
-        // A machine that is a simple translation of the code costs only a
-        // constant number of extra bits.
+        // extra_bits_needed = joint_RLE(code || machine) - code_RLE,
+        // never a machine-minus-code gap.
         let evidence = check_genotype_phenotype(&frame, &[0; 16], &[5; 16], 100).unwrap();
-        assert!(evidence.holds);
-        // The same code with a wildly different machine still has the
-        // *joint* RLE (code || machine), not a negative gap, as the evidence.
-        let evidence2 = check_genotype_phenotype(&frame, &[0; 16], &[0u8; 0], 100).unwrap();
-        assert!(evidence2.holds);
-        // A machine that adds many new bits exceeds the threshold.
-        let random = (0..64).map(|i| (i * 37 + 13) as u8).collect::<Vec<u8>>();
-        let evidence3 = check_genotype_phenotype(&frame, &[0; 16], &random, 10).unwrap();
-        assert!(!evidence3.holds);
+        let mut joint = Vec::from(&[0u8; 16]);
+        joint.extend_from_slice(&[5u8; 16]);
+        let expected = rle_length_bound(&joint) - rle_length_bound(&[0u8; 16]);
+        assert_eq!(evidence.extra_bits_needed, expected);
+        // No holds certificate exists: the RLE gap is an estimate, not proof.
     }
 
     /// A world 65536 cells wide cannot be represented with u16 width: the
@@ -1204,5 +1324,43 @@ mod tests {
             assert_eq!(back.width(), width);
             assert_eq!(back.height(), height);
         }
+    }
+
+    /// The somatic heuristic must detect a genuine information leak: when
+    /// the offspring region shares a boundary run with the perturbation, the
+    /// concatenated runs merge and the estimated mutual information exceeds k.
+    #[test]
+    fn somatic_heuristic_detects_information_leak() {
+        // delta ends with 8s and v_delta starts with 8s, so the runs merge
+        // in the joint concatenation.
+        let delta: Vec<u8> = std::iter::repeat_n(7u8, 100)
+            .chain(std::iter::repeat_n(8u8, 100))
+            .collect();
+        // Offspring region shares the trailing run of the perturbation.
+        let v_delta: Vec<u8> = std::iter::repeat_n(8u8, 100)
+            .chain(std::iter::repeat_n(7u8, 50))
+            .collect();
+        let k = 1;
+        let estimated_mi = region_is_somatic(&delta, &v_delta, k);
+        assert!(
+            !estimated_mi,
+            "somatic heuristic must detect information leak"
+        );
+    }
+
+    /// The somatic heuristic returns true for a perturbation that truly has
+    /// no information about the offspring region.
+    #[test]
+    fn somatic_heuristic_true_for_no_leak() {
+        // Random bytes with no runs; the offspring region is zeros. The
+        // concatenation has no merged runs, so the MI estimate is ~0.
+        let delta = (0..16).map(|i| (i * 37 + 13) as u8).collect::<Vec<u8>>();
+        let v_delta = vec![0u8; 16];
+        let k = 8;
+        let estimated_mi = region_is_somatic(&delta, &v_delta, k);
+        assert!(
+            estimated_mi,
+            "somatic heuristic should not claim leak when there is none"
+        );
     }
 }

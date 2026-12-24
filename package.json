@@ -1,0 +1,5 @@
+{
+  "devDependencies": {
+    "wasmparser": "^5.12.0"
+  }
+}

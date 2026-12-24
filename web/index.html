@@ -23,13 +23,21 @@
     </header>
 
     <main>
-      <p class="research-question">
-        <strong>Research question.</strong> Can a system in a cellular automaton
-        that copies itself also <em>build</em> itself? We probe the boundary
-        between copying and self-construction, one generation at a time.
-      </p>
-
+      <!-- LEFT COLUMN: configuration -->
       <section class="sidebar">
+        <!-- Quick Start -->
+        <div class="panel">
+          <h2>Quick Start</h2>
+          <select id="preset-select" class="preset-select">
+            <option value="custom">Custom experiment</option>
+            <option value="evaluate">Evaluate Self-Reproduction</option>
+            <option value="heritability">Region Heritability</option>
+            <option value="compression">Compression Bounds</option>
+          </select>
+          <p id="preset-hint" class="preset-hint">Pick a preset to start, or configure your own experiment below.</p>
+        </div>
+
+        <!-- World Settings -->
         <div class="panel">
           <h2>World Settings</h2>
           <label>
@@ -55,6 +63,7 @@
           <button id="create-world">Create World</button>
         </div>
 
+        <!-- Rule Settings -->
         <div class="panel">
           <h2>Rule Settings</h2>
           <label>
@@ -92,19 +101,19 @@
 
           <div id="tab-experiments" class="tab-content">
             <div class="experiment-section">
-              <h3>Prove Self-Reproduction</h3>
-              <p class="hint">Select a parent region on the canvas first.</p>
+              <h3>Evaluate Self-Reproduction</h3>
+              <p class="hint">Select a parent region on the canvas first, or use the preset values.</p>
               <div class="form-grid">
-                <label>Parent X <input type="number" id="px" value="20"></label>
-                <label>Parent Y <input type="number" id="py" value="20"></label>
+                <label>Parent X <input type="number" id="px" value="10"></label>
+                <label>Parent Y <input type="number" id="py" value="10"></label>
                 <label>Parent W <input type="number" id="pw" value="4"></label>
                 <label>Parent H <input type="number" id="ph" value="4"></label>
-                <label>Code Region X <input type="number" id="tx" value="20"></label>
-                <label>Code Region Y <input type="number" id="ty" value="20"></label>
+                <label>Code Region X <input type="number" id="tx" value="10"></label>
+                <label>Code Region Y <input type="number" id="ty" value="10"></label>
                 <label>Code Region W <input type="number" id="tw" value="2"></label>
                 <label>Code Region H <input type="number" id="th" value="4"></label>
-                <label>Machine X <input type="number" id="mx" value="22"></label>
-                <label>Machine Y <input type="number" id="my" value="20"></label>
+                <label>Machine X <input type="number" id="mx" value="12"></label>
+                <label>Machine Y <input type="number" id="my" value="10"></label>
                 <label>Machine W <input type="number" id="mw" value="2"></label>
                 <label>Machine H <input type="number" id="mh" value="4"></label>
               </div>
@@ -147,23 +156,50 @@
           </div>
         </div>
 
-        <div class="panel">
-          <h2>Evidence</h2>
-          <div id="evidence"></div>
-        </div>
+        <!-- Advanced Settings (collapsed) -->
+        <details class="panel advanced-panel">
+          <summary class="panel-summary">Advanced Settings</summary>
+          <div class="advanced-content">
+            <label>
+              Heritability alphabet size
+              <input type="number" id="alpha-size" value="2" min="1" max="256">
+            </label>
+            <label>
+              Perturbation seed
+              <input type="number" id="perturb-seed" value="12345" min="0" max="999999">
+            </label>
+            <label>
+              Max search depth (descendant time limit)
+              <input type="number" id="max-depth" value="10" min="1" max="100">
+            </label>
+            <p class="hint">Advanced parameters change internal search bounds. Leave defaults unless you understand the algorithmic definitions.</p>
+          </div>
+        </details>
       </section>
 
+      <!-- CENTER COLUMN: canvas -->
       <section class="viewport">
         <div class="canvas-container">
           <canvas id="world-canvas" width="640" height="640"></canvas>
           <div id="overlay">
-            <span id="overlay-label">Click to select parent region</span>
+            <span id="overlay-label">Click and drag to select a region</span>
           </div>
         </div>
         <div class="stats">
-          <div id="stat-generation">Generation: 0</div>
-          <div id="stat-live">Live cells: 0</div>
-          <div id="stat-delimited">Delimited boxes: 0</div>
+          <div id="stat-generation" class="stat-pill"><strong>0</strong><span>Generation</span></div>
+          <div id="stat-live" class="stat-pill"><strong>0</strong><span>Live cells</span></div>
+          <div id="stat-delimited" class="stat-pill"><strong>0</strong><span>Delimited boxes</span></div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: evidence -->
+      <section class="evidence-panel">
+        <div class="panel evidence-header">
+          <h2>Evidence & Results</h2>
+          <p class="hint">Run experiments to see scientific evidence.</p>
+        </div>
+        <div id="evidence" class="evidence-list">
+          <div class="evidence-empty">No evidence yet. Select a preset or configure an experiment, then run it.</div>
         </div>
       </section>
     </main>

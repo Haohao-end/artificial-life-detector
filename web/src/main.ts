@@ -18,6 +18,66 @@ import initWasm, {
   verify_self_reproduction_wasm,
 } from './pkg/artificial_life_detector.js';
 
+// Preset experiments: auto-fill form fields so first-time users can start
+// immediately without filling out many coordinates.
+const PRESETS: Record<string, Record<string, string>> = {
+  custom: {},
+  evaluate: {
+    px: '10', py: '10', pw: '4', ph: '4',
+    tx: '10', ty: '10', tw: '2', th: '4',
+    mx: '12', my: '10', mw: '2', mh: '4',
+    'k-param': '5', 'c-param': '100',
+    perturb: '16', 'max-desc': '16', 'max-time': '10',
+  },
+  heritability: {
+    hx: '10', hy: '10', hw: '4', hh: '4',
+    hsx: '0', hsy: '0', htime: '5',
+    hk: '5', hperturb: '16',
+  },
+  compression: {},
+};
+
+const PRESET_HINTS: Record<string, string> = {
+  custom: 'Pick a preset to start, or configure your own experiment below.',
+  evaluate: 'Fill in the parent, code, and machine regions — or accept the defaults and run S1–S4 verification.',
+  heritability: 'Fill in the region and shift — or accept the defaults and test heritability.',
+  compression: 'No parameters needed. Click "Run Compression Bounds" to test algorithmic complexity upper bounds.',
+};
+
+function fillPreset(preset: string): void {
+  const defaults = PRESETS[preset];
+  Object.keys(defaults).forEach((id) => {
+    const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
+    if (el && el.type !== 'select-one') {
+      el.value = defaults[id];
+    } else if (el && el.tagName === 'SELECT') {
+      (el as HTMLSelectElement).value = defaults[id];
+    }
+  });
+  // Update the hint to reflect the selected preset.
+  const hint = document.getElementById('preset-hint');
+  if (hint) {
+    hint.textContent = PRESET_HINTS[preset] || PRESET_HINTS.custom;
+  }
+  // Switch to the appropriate tab for the preset.
+  const experimentTab = document.querySelector('.tab[data-tab="experiments"]');
+  const simulationTab = document.querySelector('.tab[data-tab="simulation"]');
+  if (preset === 'experiments' || preset === 'evaluate' || preset === 'heritability') {
+    if (experimentTab) (experimentTab as HTMLElement).click();
+  } else if (preset === 'custom') {
+    if (simulationTab) (simulationTab as HTMLElement).click();
+  }
+}
+
+function setupPresetSelect(): void {
+  const el = document.getElementById('preset-select');
+  if (!el) return;
+  el.addEventListener('change', () => {
+    const value = (el as HTMLSelectElement).value;
+    fillPreset(value);
+  });
+}
+
 // Global state
 let worldBytes: Uint8Array | null = null;
 let worldWidth = 64;
@@ -575,6 +635,7 @@ async function main() {
   await initWasm();
   setupEventListeners();
   setupRuleControls();
+  setupPresetSelect();
   await createWorld();
 }
 
