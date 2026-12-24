@@ -654,12 +654,14 @@ fn rect_is_delimited(world: &World, rect: &Rect) -> bool {
 }
 
 /// The S3 condition: the machine can be decoded from the code given the
-/// rule. We bound K(machine | code, frame) by the extra bits needed to
-/// describe the machine once the code is given. The joint RLE length of
-/// (code, machine) exceeds the code's by exactly the extra bits needed,
-/// so we compare rle(code || machine) - rle(code) <= c. A plain
-/// length-subtraction of the two bounds (machine_rle - code_rle) would be
-/// another upper-bound subtraction and is never used.
+/// rule. The honest certificate compares the RLE length of the joint
+/// (code, machine) against the code's RLE length plus the threshold:
+///   rle(code || machine) <= rle(code) + c.
+/// This bounds the extra RLE bits the machine needs given the code.
+/// Adding the frame constant on both sides is a redundant upper-bound
+/// comparison, so the honest form never includes it. When the joint
+/// RLE exceeds the budget, no valid certificate can be established and
+/// the evidence is insufficient: UNKNOWN (never a fabricated refutation).
 pub fn check_genotype_phenotype(
     _frame: &Frame,
     gamma: &[u8],
@@ -667,13 +669,17 @@ pub fn check_genotype_phenotype(
     c: usize,
 ) -> AlaResult<GenotypePhenotypeEvidence> {
     let code_rle = rle_length_bound(gamma);
-    // Joint complexity of (code, machine) given the rule.
+    // Joint RLE length of (code, machine).
     let mut joint = gamma.to_vec();
     joint.extend_from_slice(machine);
     let joint_rle = rle_length_bound(&joint);
-    // Extra bits needed to describe the machine given the code.
+    // Honest certificate: rle(code || machine) <= rle(code) + c — the
+    // joint RLE within the code's RLE plus the threshold. No frame_constant
+    // on either side (adding it to both sides is a redundant upper-bound
+    // comparison), and no subtraction of one complexity upper bound from
+    // another.
     let extra_bits_needed = joint_rle.saturating_sub(code_rle);
-    let holds = extra_bits_needed <= c;
+    let holds = joint_rle <= code_rle + c;
     Ok(GenotypePhenotypeEvidence {
         machine_length: machine.len(),
         code_length: gamma.len(),
@@ -681,7 +687,7 @@ pub fn check_genotype_phenotype(
         threshold: c,
         holds,
         note: format!(
-            "estimated extra bits for machine given code: {} (joint RLE {} vs code RLE {})",
+            "estimated extra RLE bits for machine given code: {} (joint RLE {} vs code RLE {})",
             extra_bits_needed, joint_rle, code_rle
         ),
     })
@@ -1150,10 +1156,10 @@ mod tests {
         );
     }
 
-    /// S3 compares the joint (code, machine) RLE length against the code
-    /// alone, never machine_rle - code_rle.
+    /// S3 honest certificate: rle(code || machine) <= rle(code) + c,
+    /// joint RLE vs code RLE — never machine_rle - code_rle.
     #[test]
-    fn s3_certificate_is_joint_rle_not_machine_minus_code() {
+    fn s3_certificate_honest_joint_rle_not_machine_minus_code() {
         let rule = trivial_rule();
         let frame = Frame::new(
             rule,

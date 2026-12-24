@@ -48,7 +48,7 @@ function mulberry32(seed: number): () => number {
 function seedWorldWithDensity(bytes: Uint8Array, density: number) {
   const rng = mulberry32(density * 1000 + bytes.length);
   const maxState = Math.max(1, ruleStates - 1);
-  for (let i = 5; i < bytes.length; i++) {
+  for (let i = 9; i < bytes.length; i++) {
     if (rng() < density / 100) {
       bytes[i] = 1 + (rng() * maxState | 0);
     }
