@@ -654,11 +654,14 @@ fn rect_is_delimited(world: &World, rect: &Rect) -> bool {
 }
 
 /// The S3 condition: the machine can be decoded from the code given the
-/// rule. We bound K(machine | code, frame) by the joint complexity of
-/// (code, machine), not by a plain RLE length subtraction. A length
-/// subtraction between two upper bounds is never a conditional-complexity
-/// bound; when the joint complexity exceeds the total budget, the evidence
-/// is insufficient and we report UNKNOWN (never a fabricated refutation).
+/// rule. The honest certificate compares the RLE length of the joint
+/// (code, machine) against the code's RLE length plus the threshold:
+///   rle(code || machine) <= rle(code) + c.
+/// This bounds the extra RLE bits the machine needs given the code.
+/// Adding the frame constant on both sides is a redundant upper-bound
+/// comparison, so the honest form never includes it. When the joint
+/// RLE exceeds the budget, no valid certificate can be established and
+/// we return UNKNOWN (never a fabricated refutation).
 pub fn check_genotype_phenotype(
     _frame: &Frame,
     gamma: &[u8],
@@ -666,25 +669,24 @@ pub fn check_genotype_phenotype(
     c: usize,
 ) -> AlaResult<GenotypePhenotypeEvidence> {
     let code_rle = rle_length_bound(gamma);
-    // Joint complexity of (code, machine) given the rule.
+    // Joint RLE length of (code, machine).
     let mut joint = gamma.to_vec();
     joint.extend_from_slice(machine);
     let joint_rle = rle_length_bound(&joint);
-    // Honest upper bound on K(machine | code, frame): the joint complexity
-    // of (code, machine).
-    let joint_bound = joint_rle + frame_constant(_frame);
-    // Total budget: code's upper-bound complexity plus the threshold.
-    let total_budget = code_rle + frame_constant(_frame) + c;
-    let holds = joint_bound <= total_budget;
+    // Extra RLE bits the machine adds over the code.
+    let extra_bits_needed = joint_rle.saturating_sub(code_rle);
+    // Honest certificate: joint RLE is within code's RLE plus the
+    // threshold. No frame_constant on either side.
+    let holds = joint_rle <= code_rle + c;
     Ok(GenotypePhenotypeEvidence {
         machine_length: machine.len(),
         code_length: gamma.len(),
-        extra_bits_needed: joint_rle.saturating_sub(code_rle),
+        extra_bits_needed,
         threshold: c,
         holds,
         note: format!(
-            "estimated joint complexity for machine given code: {} (joint RLE {} vs code RLE {})",
-            joint_bound, joint_rle, code_rle
+            "estimated extra RLE bits for machine given code: {} (joint RLE {} vs code RLE {})",
+            extra_bits_needed, joint_rle, code_rle
         ),
     })
 }
