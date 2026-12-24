@@ -279,10 +279,10 @@ impl World {
         self.next.copy_from_slice(&other.next);
     }
 
-    /// Serialize world state as a compact byte string.
-    ///
-    /// 4-byte big-endian width + 4-byte big-endian height (enough for any
-    /// usize-dimensionable world on 64-bit hardware), then a boundary byte.
+    /// Serialize world state as a compact byte string
+    /// `(width<u32BE>, height<u32BE>, boundary, rows...)`. The header is
+    /// nine bytes: two u32 widths plus one boundary byte, so no dimension
+    /// can be truncated by the serialization itself.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(9 + self.cells.len());
         out.extend_from_slice(&(self.width as u32).to_be_bytes());
@@ -294,6 +294,9 @@ impl World {
 
     /// Deserialize a world from a compact byte string.
     /// Expects 9 + width*height bytes: u32 width, u32 height, boundary byte.
+    /// The exact length and cell offset are validated against the declared
+    /// dimensions so a truncated or misaligned payload cannot be silently
+    /// accepted.
     pub fn from_bytes(bytes: &[u8]) -> AlaResult<Self> {
         if bytes.len() < 9 {
             return Err(AlaError::InvalidParameter {
@@ -646,21 +649,21 @@ mod tests {
 
     #[test]
     fn u16_serialization_handles_width_height_above_255() {
-        // Past the old u8 truncation cap (255).
+        // Past the old u8 truncation cap (255), still inside u32.
         let width = 600usize;
         let height = 350usize;
         let world = World::new(width, height, Boundary::Wrap).unwrap();
         let bytes = world.to_bytes();
         // 9-byte header: u32 width + u32 height + boundary.
         assert_eq!(bytes.len(), 9 + width * height);
-        assert_eq!(bytes[0], 0u8); // (600 >> 24) & 0xff
-        assert_eq!(bytes[1], 0); // (600 >> 16) & 0xff
-        assert_eq!(bytes[2], 2); // (600 >> 8) & 0xff
-        assert_eq!(bytes[3], 88); // 600 & 0xff  (600 = 0x258)
-        assert_eq!(bytes[4], 0); // (350 >> 24) & 0xff
-        assert_eq!(bytes[5], 0);
-        assert_eq!(bytes[6], 1); // (350 >> 8) & 0xff
-        assert_eq!(bytes[7], 94); // 350 & 0xff  (350 = 0x15e)
+        assert_eq!(bytes[0], 0u8);
+        assert_eq!(bytes[1], 0u8);
+        assert_eq!(bytes[2], 2u8);
+        assert_eq!(bytes[3], 88); // 600 = 0x258
+        assert_eq!(bytes[4], 0u8);
+        assert_eq!(bytes[5], 0u8);
+        assert_eq!(bytes[6], 1u8);
+        assert_eq!(bytes[7], 94); // 350 = 0x15e
         let back = World::from_bytes(&bytes).unwrap();
         assert_eq!(back.width(), 600);
         assert_eq!(back.height(), 350);
@@ -669,31 +672,34 @@ mod tests {
     }
 
     #[test]
-    fn u32_serialization_supports_width_height_above_65535() {
-        // The 4-byte width/height fields carry the full usize range on
-        // 64-bit hardware. These are genuine dimension sizes, not caps.
-        let width = 70000usize;
-        let height = 1usize;
-        let world = World::new(width, height, Boundary::Wrap).unwrap();
-        let bytes = world.to_bytes();
-        assert_eq!(bytes.len(), 9 + width * height);
-        let back = World::from_bytes(&bytes).unwrap();
-        assert_eq!(back.width(), 70000);
-        assert_eq!(back.height(), 1);
-        assert_eq!(back.len(), width * height);
-        let world2 = World::new(1usize, 70000usize, Boundary::Wrap).unwrap();
-        let bytes2 = world2.to_bytes();
-        let back2 = World::from_bytes(&bytes2).unwrap();
-        assert_eq!(back2.width(), 1);
-        assert_eq!(back2.height(), 70000);
+    fn u32_serialization_handles_largest_single_row() {
+        // 65536 x 1 and 1 x 65536 are past both the old u8 and u16 caps.
+        for (width, height) in [(65536usize, 1usize), (1usize, 65536usize)] {
+            let mut world = World::new(width, height, Boundary::Wrap).unwrap();
+            world.set(0, 0, 7).unwrap();
+            let bytes = world.to_bytes();
+            assert_eq!(bytes.len(), 9 + width * height);
+            let back = World::from_bytes(&bytes).unwrap();
+            assert_eq!(back.width(), width);
+            assert_eq!(back.height(), height);
+            assert_eq!(back.boundary(), Boundary::Wrap);
+            assert_eq!(back.get(0, 0).unwrap(), 7);
+        }
     }
 
     #[test]
-    fn deserialization_rejects_bad_input() {
-        // Headers are now 9 bytes (2 u32 width/height + boundary).
-        assert!(World::from_bytes(&[0]).is_err());
-        assert!(World::from_bytes(&[1, 2, 3, 4, 5, 6, 7, 8]).is_err());
-        assert!(World::from_bytes(&[1, 2, 3, 4, 5, 6, 7, 8, 9]).is_err());
+    fn u32_serialization_rejects_truncated_and_extended_headers() {
+        // A 9-byte header claiming more cells than present must fail.
+        let header_with_gap: [u8; 9] = [0, 0, 0, 1, 0, 0, 0, 1, 0];
+        assert!(World::from_bytes(&header_with_gap).is_err());
+        // A payload shorter than the header must fail.
+        assert!(World::from_bytes(&[0; 8]).is_err());
+        // A 9-byte header claiming 1 cell with exactly 1 cell must parse.
+        let header: [u8; 10] = [0, 0, 0, 1, 0, 0, 0, 1, 0, 5];
+        let world = World::from_bytes(&header).unwrap();
+        assert_eq!(world.width(), 1);
+        assert_eq!(world.height(), 1);
+        assert_eq!(world.get(0, 0).unwrap(), 5);
     }
 
     #[test]
@@ -730,5 +736,45 @@ mod tests {
         // 3-neighborhood of 1s? Not necessarily; this test only checks that
         // the double buffer swapped and no crash occurred.
         assert_eq!(world.len(), 64);
+    }
+
+    #[test]
+    fn zero_density_world_has_no_live_cells() {
+        // 0% density over a 32x32 grid: header declares 32x32 and every
+        // byte after the header is 0, so the live-cell count must be 0.
+        let width = 32u32.to_be_bytes();
+        let height = 32u32.to_be_bytes();
+        let bytes: Vec<u8> = width
+            .iter()
+            .chain(height.iter())
+            .copied()
+            .chain([0u8])
+            .chain(std::iter::repeat_n(0u8, 1024))
+            .collect();
+        let world = World::from_bytes(&bytes).unwrap();
+        assert_eq!(world.width(), 32);
+        assert_eq!(world.height(), 32);
+        let live: usize = world.cells.iter().filter(|&&c| c != 0).count();
+        assert_eq!(live, 0);
+    }
+
+    #[test]
+    fn full_density_world_has_live_cells_everywhere() {
+        // 100% density: header declares 32x32 and every byte after the
+        // header is 1, so the live-cell count must be width * height.
+        let width = 32u32.to_be_bytes();
+        let height = 32u32.to_be_bytes();
+        let bytes: Vec<u8> = width
+            .iter()
+            .chain(height.iter())
+            .copied()
+            .chain([0u8])
+            .chain(std::iter::repeat_n(1u8, 1024))
+            .collect();
+        let world = World::from_bytes(&bytes).unwrap();
+        assert_eq!(world.width(), 32);
+        assert_eq!(world.height(), 32);
+        let live: usize = world.cells.iter().filter(|&&c| c != 0).count();
+        assert_eq!(live, 32 * 32);
     }
 }

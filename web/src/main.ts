@@ -45,6 +45,9 @@ function mulberry32(seed: number): () => number {
 
 // Seed the world bytes (already zeroed) at the given density, using
 // deterministic pseudo-random states in [1, states-1].
+// The serialization header is 9 bytes (u32 width + u32 height + boundary),
+// so the PRNG starts after it: density initialization must not overwrite
+// the width/height/boundary bytes.
 function seedWorldWithDensity(bytes: Uint8Array, density: number) {
   const rng = mulberry32(density * 1000 + bytes.length);
   const maxState = Math.max(1, ruleStates - 1);
