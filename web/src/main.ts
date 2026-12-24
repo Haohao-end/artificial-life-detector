@@ -129,12 +129,14 @@ async function createWorld() {
   worldHeight = height;
   worldLen = width * height;
 
-  // Build serialized world: [width, height, boundary] + zeroed cells.
-  // from_bytes requires exactly 3 + width*height bytes.
-  const worldBuf = new Uint8Array(3 + worldLen);
-  worldBuf[0] = width;
-  worldBuf[1] = height;
-  worldBuf[2] = boundary;
+  // Build serialized world: [width<u16>, height<u16>, boundary] + zeroed cells.
+  // from_bytes requires 5 + width*height bytes (16-bit width/height).
+  const worldBuf = new Uint8Array(5 + worldLen);
+  worldBuf[0] = width & 0xff;
+  worldBuf[1] = (width >> 8) & 0xff;
+  worldBuf[2] = height & 0xff;
+  worldBuf[3] = (height >> 8) & 0xff;
+  worldBuf[4] = boundary;
 
   worldBytes = worldBuf;
   generation = 0;
