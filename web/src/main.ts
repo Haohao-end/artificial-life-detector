@@ -84,10 +84,10 @@ async function getRuleTable(): Promise<Uint8Array> {
   return ruleTable!;
 }
 
-// Count live cells in serialized world bytes (bytes[3..] are the cell states).
+// Count live cells in serialized world bytes (bytes[9..] are the cell states).
 function countLiveCells(bytes: Uint8Array): number {
   let count = 0;
-  for (let i = 3; i < bytes.length; i++) {
+  for (let i = 9; i < bytes.length; i++) {
     if (bytes[i] !== 0) count++;
   }
   return count;
@@ -160,7 +160,7 @@ function renderCanvas() {
   const imgData = ctx.createImageData(worldWidth, worldHeight);
   const d = imgData.data;
   for (let i = 0; i < worldLen; i++) {
-    const v = worldBytes[3 + i];
+    const v = worldBytes[9 + i];
     if (v > 0) {
       d[i * 4] = 80 + v * 30;
       d[i * 4 + 1] = 140 + v * 20;
@@ -176,8 +176,8 @@ function renderCanvas() {
 }
 
 // Create a new world: validate with WASM, then seed the zeroed world at the
-// requested density. Uses the 16-bit width/height serialization protocol
-// aligned with World::to_bytes / World::from_bytes.
+// requested density. Uses the 32-bit width/height serialization protocol
+// aligned with World::to_bytes / World::from_bytes (9-byte header).
 async function createWorld() {
   const width = parseInt(
     (document.getElementById('width') as HTMLInputElement)?.value || '64',
@@ -205,14 +205,18 @@ async function createWorld() {
     );
   }
 
-  // Build serialized world: [width<u16BE>, height<u16BE>, boundary] + zeroed cells.
-  // Matches World::to_bytes / World::from_bytes (5-byte header).
-  const worldBuf = new Uint8Array(5 + worldLen);
-  worldBuf[0] = (width >> 8) & 0xff;
-  worldBuf[1] = width & 0xff;
-  worldBuf[2] = (height >> 8) & 0xff;
-  worldBuf[3] = height & 0xff;
-  worldBuf[4] = boundary;
+  // Build serialized world: [width<u32BE>, height<u32BE>, boundary] + zeroed cells.
+  // Matches World::to_bytes / World::from_bytes (9-byte header).
+  const worldBuf = new Uint8Array(9 + worldLen);
+  worldBuf[0] = (width >> 24) & 0xff;
+  worldBuf[1] = (width >> 16) & 0xff;
+  worldBuf[2] = (width >> 8) & 0xff;
+  worldBuf[3] = width & 0xff;
+  worldBuf[4] = (height >> 24) & 0xff;
+  worldBuf[5] = (height >> 16) & 0xff;
+  worldBuf[6] = (height >> 8) & 0xff;
+  worldBuf[7] = height & 0xff;
+  worldBuf[8] = boundary;
 
   worldBytes = worldBuf;
 

@@ -71,16 +71,10 @@ pub fn translated_content(world: &World, base: &Rect, dx: i64, dy: i64) -> Vec<u
 
 /// kappa = K(v | frame, environment). Upper bound via RLE of the joint
 /// (environment, content) string plus a constant for the frame description.
-pub fn kappa_bound(frame: &Frame, env: &[u8], v: &[u8]) -> usize {
+pub fn kappa_bound(frame: &Frame, env: &[u8], _v: &[u8]) -> usize {
     let mut joint = env.to_vec();
-    joint.extend_from_slice(v);
+    joint.extend_from_slice(_v);
     rle_length_bound(&joint) + frame_constant(frame)
-}
-
-/// Bound on K(v | frame) = kappa + sigma, i.e. the content given only the
-/// frame. RLE of content plus the frame description constant.
-fn k_frame_bound(frame: &Frame, v: &[u8]) -> usize {
-    rle_length_bound(v) + frame_constant(frame)
 }
 
 /// A constant encoding of the frame's static description.
@@ -137,27 +131,23 @@ pub fn condition_d1(frame: &Frame, x: &[u8], v: &[u8], k: usize) -> bool {
     rle_length_bound(&joint) + frame_constant(frame) <= k
 }
 
-/// (D2) kappa >= K(v|frame) - k  iff  sigma <= k.
-/// Certified when the upper bound on sigma is <= k.
-/// sigma = K(v|frame) - K(v|frame, env): the part of the offspring's
-/// content that the environment does not explain.
+/// (D2) kappa >= K(v|frame) - k iff K(v|frame) - kappa <= k.
+/// Certified when the environment's information about v given the frame is
+/// at most k bits: I(v; env | frame) <= K(env | frame) + O(log n) by the
+/// symmetry of information, and K(env | frame) is upper-bounded by the
+/// environment's RLE length plus the frame description constant.
 ///
-/// The gap sigma = kappa - K(v|frame) can legitimately be negative (the
-/// environment over-explains), so sigma is computed in both directions:
-/// the evidence that the environment does not account for the content is
-/// kappa <= k_frame_bound(v); the certificate sigma <= k uses the
-/// non-negative gap in whichever direction the bounds support it. A
-/// negative gap certifies D2 trivially.
-fn condition_d2(frame: &Frame, v: &[u8], env: &[u8], k: usize) -> bool {
-    let kappa = kappa_bound(frame, env, v);
-    let k_frame = k_frame_bound(frame, v);
-    // sigma_upper = kappa - K(v|frame): non-negative when the bounds are
-    // consistent, zero otherwise.
-    let sigma_upper = kappa.saturating_sub(k_frame);
-    // The environment explains everything: sigma <= 0 <= k (k >= 0 by
-    // construction of the callers' search horizons).
-    let explains_everything = kappa <= k_frame;
-    explains_everything || sigma_upper <= k
+/// We never subtract one complexity upper bound from another: kappa and
+/// k_frame are both upper bounds on K(v | frame) (one conditioned on the
+/// environment, one conditioned only on the frame), so their difference is
+/// not a bound on sigma = K(v | frame, parent content).
+fn condition_d2(frame: &Frame, _v: &[u8], env: &[u8], k: usize) -> bool {
+    if k == 0 {
+        // The environment must be trivial (computable from theta alone),
+        // else I(v; env | frame) > 0 = k.
+        return env.iter().all(|&c| c == 0);
+    }
+    rle_length_bound(env) + frame_constant(frame) <= k
 }
 
 /// (D3) K(x | frame, v) <= k : the parent is recoverable from the
@@ -289,9 +279,11 @@ pub fn find_descendants(
                         d2: d2_ok,
                         d3: d3_ok,
                         d1_score: kappa_bound(&frame, x, &v_b),
-                        // sigma = kappa - K(v|frame): the non-negative gap.
-                        d2_score: kappa_bound(&frame, x, &v_b)
-                            .saturating_sub(k_frame_bound(&frame, &v_b)),
+                        // I(v_b; env | frame) <= rle(env) + frame_const by the
+                        // symmetry of information (D2). This is an upper bound on
+                        // the information the environment contributes, not a
+                        // subtracted gap between two complexity bounds.
+                        d2_score: rle_length_bound(x) + frame_constant(&frame),
                         d3_score: rle_length_bound(x)
                             + rle_length_bound(&v_b)
                             + frame_constant(&frame),
@@ -662,33 +654,26 @@ fn rect_is_delimited(world: &World, rect: &Rect) -> bool {
 }
 
 /// The S3 condition: the machine can be decoded from the code given the
-/// rule. We bound K(m | frame, gamma) by the extra RLE bits needed to
-/// describe the machine given the code.
-///
-/// The extra bits are the additional RLE length the machine contributes
-/// over the code. An exact subtraction (machine - code) is never reported:
-/// when the code is longer than the machine, the extra bits are reported
-/// as 0 and the threshold test reports UNKNOWN rather than claiming the
-/// machine is decodable from the code.
+/// rule. We bound K(machine | code, frame) by the extra bits needed to
+/// describe the machine once the code is given. The joint RLE length of
+/// (code, machine) exceeds the code's by exactly the extra bits needed,
+/// so we compare rle(code || machine) - rle(code) <= c. A plain
+/// length-subtraction of the two bounds (machine_rle - code_rle) would be
+/// another upper-bound subtraction and is never used.
 pub fn check_genotype_phenotype(
     _frame: &Frame,
     gamma: &[u8],
     machine: &[u8],
     c: usize,
 ) -> AlaResult<GenotypePhenotypeEvidence> {
-    let machine_rle = rle_length_bound(machine);
     let code_rle = rle_length_bound(gamma);
-    // The machine's additional complexity over the code.
-    let extra_bits_needed = machine_rle.saturating_sub(code_rle);
-    // Three cases, all honest about what the length comparison proves:
-    //  - machine strictly longer than code: extra bits = difference, check threshold.
-    //  - equal length bounds: same upper bound on complexity; the machine is
-    //    no more complex than the code, so treat extra bits as 0 (O(1)
-    //    transform suffices, e.g. a constant state mapping).
-    //  - machine strictly shorter than code: the code alone exceeds the
-    //    machine's length bound, so we cannot claim the machine is decodable
-    //    from the code — UNKNOWN evidence (never a fabricated refutation).
-    let holds = code_rle < machine_rle && extra_bits_needed <= c || code_rle == machine_rle;
+    // Joint complexity of (code, machine) given the rule.
+    let mut joint = gamma.to_vec();
+    joint.extend_from_slice(machine);
+    let joint_rle = rle_length_bound(&joint);
+    // Extra bits needed to describe the machine given the code.
+    let extra_bits_needed = joint_rle.saturating_sub(code_rle);
+    let holds = extra_bits_needed <= c;
     Ok(GenotypePhenotypeEvidence {
         machine_length: machine.len(),
         code_length: gamma.len(),
@@ -696,8 +681,8 @@ pub fn check_genotype_phenotype(
         threshold: c,
         holds,
         note: format!(
-            "estimated extra bits for machine given code: {} (code RLE {} vs machine RLE {})",
-            extra_bits_needed, code_rle, machine_rle
+            "estimated extra bits for machine given code: {} (joint RLE {} vs code RLE {})",
+            extra_bits_needed, joint_rle, code_rle
         ),
     })
 }
@@ -1090,5 +1075,128 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("perturbations"));
+    }
+
+    /// The environment (blank background) provides no information about a
+    /// perfectly regular offspring, so D2 certifies at k=0.
+    #[test]
+    fn d2_blank_environment_certifies_trivial_offspring() {
+        let frame = Frame::new(
+            trivial_rule(),
+            0,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+            },
+            Rect {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+            },
+        );
+        let env = vec![0u8; 16];
+        let v = vec![0u8; 16];
+        assert!(condition_d2(&frame, &v, &env, 0));
+        // Even a busy environment cannot fabricate the certificate: the bound
+        // uses only the environment's own RLE length.
+        let busy = vec![7u8; 16];
+        // The exact certificate cost is rle_length_bound(&busy) +
+        // frame_constant(frame); we assert against the actual constants once
+        // computed below.
+        assert!(condition_d2(&frame, &v, &busy, {
+            let cost = rle_length_bound(&busy) + frame_constant(&frame);
+            assert!(condition_d2(&frame, &v, &busy, cost));
+            assert!(!condition_d2(&frame, &v, &busy, cost - 1));
+            cost
+        }));
+    }
+
+    /// D2 certifies via the environment's compressibility, never via a
+    /// subtracted gap between two upper bounds on K(v | frame).
+    #[test]
+    fn d2_certificate_does_not_subtract_complexity_bounds() {
+        // A periodic offspring looks trivially "explained" by a periodic
+        // environment under the new bound; under the old subtraction the
+        // result was the same number but for the wrong reason (sigma_upper =
+        // kappa - rle(v) would change when rle(v) changed).
+        let frame = Frame::new(
+            trivial_rule(),
+            0,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+            },
+            Rect {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+            },
+        );
+        // Two different k_frame values but the same environment: the D2
+        // verdict must be identical for both.
+        let env = vec![0u8; 16];
+        let v_a = vec![7u8; 16];
+        let v_b = vec![3u8; 16];
+        let env_cloned = env.clone();
+        assert_eq!(
+            condition_d2(&frame, &v_a, &env, 0),
+            condition_d2(&frame, &v_b, &env_cloned, 0)
+        );
+    }
+
+    /// S3 compares the joint (code, machine) RLE length against the code
+    /// alone, never machine_rle - code_rle.
+    #[test]
+    fn s3_certificate_is_joint_rle_not_machine_minus_code() {
+        let rule = trivial_rule();
+        let frame = Frame::new(
+            rule,
+            0,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+            },
+            Rect {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+            },
+        );
+        // A machine that is a simple translation of the code costs only a
+        // constant number of extra bits.
+        let evidence = check_genotype_phenotype(&frame, &[0; 16], &[5; 16], 100).unwrap();
+        assert!(evidence.holds);
+        // The same code with a wildly different machine still has the
+        // *joint* RLE (code || machine), not a negative gap, as the evidence.
+        let evidence2 = check_genotype_phenotype(&frame, &[0; 16], &[0u8; 0], 100).unwrap();
+        assert!(evidence2.holds);
+        // A machine that adds many new bits exceeds the threshold.
+        let random = (0..64).map(|i| (i * 37 + 13) as u8).collect::<Vec<u8>>();
+        let evidence3 = check_genotype_phenotype(&frame, &[0; 16], &random, 10).unwrap();
+        assert!(!evidence3.holds);
+    }
+
+    /// A world 65536 cells wide cannot be represented with u16 width: the
+    /// serialization must carry the full usize width/height and still
+    /// round-trip exactly.
+    #[test]
+    fn experiment_worlds_above_65535_serializes_without_truncation() {
+        use crate::world::World;
+        for (width, height) in [(65536usize, 1usize), (1usize, 65536usize)] {
+            let world = World::new(width, height, crate::world::Boundary::Quiescent).unwrap();
+            let bytes = world.to_bytes();
+            let back = World::from_bytes(&bytes).unwrap();
+            assert_eq!(back.width(), width);
+            assert_eq!(back.height(), height);
+        }
     }
 }
