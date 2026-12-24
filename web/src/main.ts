@@ -84,10 +84,10 @@ async function getRuleTable(): Promise<Uint8Array> {
   return ruleTable!;
 }
 
-// Count live cells in serialized world bytes (bytes[5..] are the cell states).
+// Count live cells in serialized world bytes (bytes[3..] are the cell states).
 function countLiveCells(bytes: Uint8Array): number {
   let count = 0;
-  for (let i = 5; i < bytes.length; i++) {
+  for (let i = 3; i < bytes.length; i++) {
     if (bytes[i] !== 0) count++;
   }
   return count;
@@ -150,7 +150,7 @@ function parseJsonSafe(raw: string): Record<string, unknown> | null {
 
 // Draw the world to the canvas: each cell is one pixel, colored by state.
 function renderCanvas() {
-  const canvas = document.getElementById("world-canvas") as HTMLCanvasElement | null;;
+  const canvas = document.getElementById("world-canvas") as HTMLCanvasElement | null;
   const ctx = canvas?.getContext('2d');
   if (!canvas || !ctx || !worldBytes) return;
 
@@ -160,7 +160,7 @@ function renderCanvas() {
   const imgData = ctx.createImageData(worldWidth, worldHeight);
   const d = imgData.data;
   for (let i = 0; i < worldLen; i++) {
-    const v = worldBytes[5 + i];
+    const v = worldBytes[3 + i];
     if (v > 0) {
       d[i * 4] = 80 + v * 30;
       d[i * 4 + 1] = 140 + v * 20;
