@@ -1,13 +1,10 @@
 //! Core simulation engine: finite 2D cellular automaton with synchronous
 //! double-buffered evolution.
 
-use crate::error::{validate_usize, AlaError, AlaResult};
+use crate::error::{AlaError, AlaResult};
 
 /// Default world size used for experiments.
 pub const DEFAULT_SIZE: usize = 128;
-
-/// Maximum allowed world dimension.
-pub const MAX_SIZE: usize = 512;
 
 /// A cell state stored as a compact u8.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -116,9 +113,14 @@ pub struct World {
 
 impl World {
     pub fn new(width: usize, height: usize, boundary: Boundary) -> AlaResult<Self> {
-        validate_usize(width, MAX_SIZE, "width")?;
-        validate_usize(height, MAX_SIZE, "height")?;
-        let size = width * height;
+        // Total cells must fit in a bounded allocation: the only real
+        // constraint is memory, which is enforced implicitly by the Vec.
+        let size = width
+            .checked_mul(height)
+            .ok_or_else(|| AlaError::InvalidParameter {
+                field: "size",
+                reason: String::from("width*height must fit in usize"),
+            })?;
         Ok(Self {
             width,
             height,
@@ -278,24 +280,28 @@ impl World {
     }
 
     /// Serialize world state as a compact byte string
-    /// `(width, height, boundary, rows...)`.
+    /// `(width<u16>, height<u16>, boundary, rows...)`.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = vec![self.width as u8, self.height as u8, self.boundary as u8];
+        let mut out = Vec::with_capacity(5 + self.cells.len());
+        out.extend_from_slice(&(self.width as u16).to_be_bytes());
+        out.extend_from_slice(&(self.height as u16).to_be_bytes());
+        out.push(self.boundary as u8);
         out.extend_from_slice(&self.cells);
         out
     }
 
     /// Deserialize a world from a compact byte string.
+    /// Expects 5 + width*height bytes: u16 width, u16 height, boundary byte.
     pub fn from_bytes(bytes: &[u8]) -> AlaResult<Self> {
-        if bytes.len() < 3 {
+        if bytes.len() < 5 {
             return Err(AlaError::InvalidParameter {
                 field: "world_bytes",
                 reason: String::from("too short"),
             });
         }
-        let width = bytes[0] as usize;
-        let height = bytes[1] as usize;
-        let boundary = match bytes[2] {
+        let width = u16::from_be_bytes([bytes[0], bytes[1]]) as usize;
+        let height = u16::from_be_bytes([bytes[2], bytes[3]]) as usize;
+        let boundary = match bytes[4] {
             0 => Boundary::Quiescent,
             1 => Boundary::Wrap,
             other => {
@@ -305,9 +311,13 @@ impl World {
                 });
             }
         };
-        validate_usize(width, MAX_SIZE, "world width")?;
-        validate_usize(height, MAX_SIZE, "world height")?;
-        let expected = 3 + width * height;
+        let size = width
+            .checked_mul(height)
+            .ok_or_else(|| AlaError::InvalidParameter {
+                field: "world_bytes",
+                reason: String::from("width*height must fit in usize"),
+            })?;
+        let expected = 5 + size;
         if bytes.len() != expected {
             return Err(AlaError::InvalidParameter {
                 field: "world_bytes",
@@ -315,7 +325,7 @@ impl World {
             });
         }
         let mut world = Self::new(width, height, boundary)?;
-        world.cells.clone_from_slice(&bytes[3..]);
+        world.cells.clone_from_slice(&bytes[5..]);
         Ok(world)
     }
 }
@@ -633,10 +643,31 @@ mod tests {
     }
 
     #[test]
+    fn u16_serialization_handles_width_height_above_255() {
+        // Past the old u8 truncation cap (255).
+        let width = 600usize;
+        let height = 350usize;
+        let world = World::new(width, height, Boundary::Wrap).unwrap();
+        let bytes = world.to_bytes();
+        // 5-byte header: u16 width + u16 height + boundary.
+        assert_eq!(bytes.len(), 5 + width * height);
+        assert_eq!(bytes[0], 2u8); // (600 >> 8) & 0xff
+        assert_eq!(bytes[1], 88); // 600 & 0xff  (600 = 0x258)
+        assert_eq!(bytes[2], 1u8); // (350 >> 8) & 0xff
+        assert_eq!(bytes[3], 94); // 350 & 0xff  (350 = 0x15e)
+        let back = World::from_bytes(&bytes).unwrap();
+        assert_eq!(back.width(), 600);
+        assert_eq!(back.height(), 350);
+        assert_eq!(back.boundary(), Boundary::Wrap);
+        assert_eq!(back.len(), width * height);
+    }
+
+    #[test]
     fn deserialization_rejects_bad_input() {
+        // Headers are now 5 bytes (2 u16 width/height + boundary).
         assert!(World::from_bytes(&[0]).is_err());
-        assert!(World::from_bytes(&[1, 2, 3, 0]).is_err());
-        assert!(World::from_bytes(&[1, 2, 9]).is_err());
+        assert!(World::from_bytes(&[1, 2, 3, 4]).is_err());
+        assert!(World::from_bytes(&[1, 2, 3, 4, 9]).is_err());
     }
 
     #[test]

@@ -205,12 +205,14 @@ async function createWorld() {
     );
   }
 
-  // Build serialized world: [width<u8>, height<u8>, boundary] + zeroed cells.
-  // from_bytes requires 3 + width*height bytes (1-byte width/height).
-  const worldBuf = new Uint8Array(3 + worldLen);
-  worldBuf[0] = width;
-  worldBuf[1] = height;
-  worldBuf[2] = boundary;
+  // Build serialized world: [width<u16BE>, height<u16BE>, boundary] + zeroed cells.
+  // Matches World::to_bytes / World::from_bytes (5-byte header).
+  const worldBuf = new Uint8Array(5 + worldLen);
+  worldBuf[0] = (width >> 8) & 0xff;
+  worldBuf[1] = width & 0xff;
+  worldBuf[2] = (height >> 8) & 0xff;
+  worldBuf[3] = height & 0xff;
+  worldBuf[4] = boundary;
 
   worldBytes = worldBuf;
 
@@ -483,21 +485,27 @@ async function runVerification() {
     renderEvidenceCard('S1–S4 Verification', 'warn', 'ERROR', 'invalid verdict JSON');
     return;
   }
-  const s1 = Boolean(parsed.s1_support);
-  const s2 = Boolean(parsed.s2_support);
-  const s3 = Boolean(parsed.s3_support);
-  const passes = [s1, s2, s3].filter(Boolean).length;
+  // Show the UNKNOWN / REFUTED / SUPPORTED per-condition table.
+  const statuses = [
+    ['S1 (k-proliferation)', parsed.s1_support, parsed.s1_refuted, parsed.s1_unknown],
+    ['S2 (heritable decomposition)', parsed.s2_support, parsed.s2_refuted, parsed.s2_unknown],
+    ['S3 (machine decodable)', parsed.s3_support, parsed.s3_refuted, parsed.s3_unknown],
+    ['S4 (no machine, no proliferation)', parsed.s4_support, parsed.s4_refuted, parsed.s4_unknown],
+  ];
+  const anyRefuted = parsed.s1_refuted || parsed.s2_refuted || parsed.s3_refuted || parsed.s4_refuted;
+  const anyUnknown = statuses.some(([, , , u]) => u);
   const tagClass: 'pass' | 'fail' | 'warn' =
-    parsed.s1_refuted || parsed.s2_refuted || parsed.s3_refuted
+    anyRefuted
       ? 'fail'
-      : passes === 3
+      : statuses.filter(([, s]) => s).length === 3
         ? 'pass'
         : 'warn';
   renderEvidenceCard(
     'Self-Reproduction S1–S4 Verification',
     tagClass,
-    `${passes}/3 supported`,
-    `S1 (k-proliferation): ${s1}; S2 (heritable decomposition): ${s2}; S3 (machine decodable): ${s3}; S4 (no machine, no proliferation): ${Boolean(parsed.s4_support)}`,
+    `${statuses.filter(([, s]) => s).length}/3 supported`,
+    `S1: ${statuses[0][1] ? 'SUPPORTED' : statuses[0][2] ? 'REFUTED' : statuses[0][3] ? 'UNKNOWN' : '—'}; S2: ${statuses[1][1] ? 'SUPPORTED' : statuses[1][2] ? 'REFUTED' : statuses[1][3] ? 'UNKNOWN' : '—'}; S3: ${statuses[2][1] ? 'SUPPORTED' : statuses[2][2] ? 'REFUTED' : statuses[2][3] ? 'UNKNOWN' : '—'}; S4: ${statuses[3][1] ? 'SUPPORTED' : statuses[3][2] ? 'REFUTED' : statuses[3][3] ? 'UNKNOWN' : '—'}` +
+      (anyRefuted ? ' (refuted)' : anyUnknown ? ' (evidence inconclusive — re-run with larger k/c search horizons)' : ''),
   );
 }
 
