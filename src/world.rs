@@ -744,7 +744,7 @@ mod tests {
         // byte after the header is 0, so the live-cell count must be 0.
         let width = 32u32.to_be_bytes();
         let height = 32u32.to_be_bytes();
-        let mut bytes: Vec<u8> = width
+        let bytes: Vec<u8> = width
             .iter()
             .chain(height.iter())
             .copied()
@@ -764,7 +764,7 @@ mod tests {
         // header is 1, so the live-cell count must be width * height.
         let width = 32u32.to_be_bytes();
         let height = 32u32.to_be_bytes();
-        let mut bytes: Vec<u8> = width
+        let bytes: Vec<u8> = width
             .iter()
             .chain(height.iter())
             .copied()

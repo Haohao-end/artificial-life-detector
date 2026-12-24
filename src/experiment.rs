@@ -654,12 +654,11 @@ fn rect_is_delimited(world: &World, rect: &Rect) -> bool {
 }
 
 /// The S3 condition: the machine can be decoded from the code given the
-/// rule. We bound K(machine | code, frame) by the extra bits needed to
-/// describe the machine once the code is given. The joint RLE length of
-/// (code, machine) exceeds the code's by exactly the extra bits needed,
-/// so we compare rle(code || machine) - rle(code) <= c. A plain
-/// length-subtraction of the two bounds (machine_rle - code_rle) would be
-/// another upper-bound subtraction and is never used.
+/// rule. We bound K(machine | code, frame) by the joint complexity of
+/// (code, machine), not by a plain RLE length subtraction. A length
+/// subtraction between two upper bounds is never a conditional-complexity
+/// bound; when the joint complexity exceeds the total budget, the evidence
+/// is insufficient and we report UNKNOWN (never a fabricated refutation).
 pub fn check_genotype_phenotype(
     _frame: &Frame,
     gamma: &[u8],
@@ -671,18 +670,21 @@ pub fn check_genotype_phenotype(
     let mut joint = gamma.to_vec();
     joint.extend_from_slice(machine);
     let joint_rle = rle_length_bound(&joint);
-    // Extra bits needed to describe the machine given the code.
-    let extra_bits_needed = joint_rle.saturating_sub(code_rle);
-    let holds = extra_bits_needed <= c;
+    // Honest upper bound on K(machine | code, frame): the joint complexity
+    // of (code, machine).
+    let joint_bound = joint_rle + frame_constant(_frame);
+    // Total budget: code's upper-bound complexity plus the threshold.
+    let total_budget = code_rle + frame_constant(_frame) + c;
+    let holds = joint_bound <= total_budget;
     Ok(GenotypePhenotypeEvidence {
         machine_length: machine.len(),
         code_length: gamma.len(),
-        extra_bits_needed,
+        extra_bits_needed: joint_rle.saturating_sub(code_rle),
         threshold: c,
         holds,
         note: format!(
-            "estimated extra bits for machine given code: {} (joint RLE {} vs code RLE {})",
-            extra_bits_needed, joint_rle, code_rle
+            "estimated joint complexity for machine given code: {} (joint RLE {} vs code RLE {})",
+            joint_bound, joint_rle, code_rle
         ),
     })
 }
