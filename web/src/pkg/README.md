@@ -4,6 +4,8 @@ A scientific laboratory for investigating **copying versus self-construction**
 in cellular automata, based on the algorithmic-information framework of
 [Doubrovinski (2026)](https://arxiv.org/abs/2611.31293).
 
+**Live demo:** [haohao-end.github.io/artificial-life-detector](https://haohao-end.github.io/artificial-life-detector/)
+
 ## Overview
 
 The project asks a precise question: when a pattern in a cellular automaton
