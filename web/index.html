@@ -34,11 +34,11 @@
           <h2>World Settings</h2>
           <label>
             Width
-            <input type="number" id="width" value="64" min="4" max="512">
+            <input type="number" id="width" value="64" min="4" >
           </label>
           <label>
             Height
-            <input type="number" id="height" value="64" min="4" max="512">
+            <input type="number" id="height" value="64" min="4" >
           </label>
           <label>
             Boundary
@@ -69,6 +69,12 @@
             States
             <input type="number" id="states" value="3" min="2" max="256">
           </label>
+          <div id="custom-rule-panel" style="display:none; padding: 6px 12px; border-top: 1px solid var(--rule);">
+            <label style="font-size:0.7rem; color:var(--ink-faint);">
+              Custom rule table (comma-separated cell-state values, one per neighborhood configuration)
+              <textarea id="custom-table" rows="4" style="font-family:var(--mono); font-size:0.72rem; margin-top:4px; width:100%;"></textarea>
+            </label>
+          </div>
           <div id="rule-tabs">
             <button class="tab active" data-tab="simulation">Simulation</button>
             <button class="tab" data-tab="experiments">Experiments</button>

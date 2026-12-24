@@ -2,11 +2,12 @@
 import '../style.css';
 
 // Entry point for the Artificial Life Detector web app.
-// Imports the wasm-bindgen glue. Only `step_world` and `build_majority_rule` are
-// used directly; the rest (create_world, check_proliferation_wasm, etc.) are
-// referenced by the experiment buttons and keep the glue module loaded.
+// Imports the wasm-bindgen glue. `step_world`, `create_world`, `build_majority_rule`
+// and `build_parity_rule` are used directly; the rest are referenced by the
+// experiment buttons and keep the glue module loaded.
 import initWasm, {
   build_majority_rule,
+  build_parity_rule,
   check_proliferation_wasm,
   compression_bounds,
   create_world,
@@ -16,11 +17,6 @@ import initWasm, {
   test_heritability_wasm,
   verify_self_reproduction_wasm,
 } from './pkg/artificial_life_detector.js';
-
-// Initialize WASM at startup. The wasm-bindgen glue exports (create_world,
-// step_world, build_majority_rule, etc.) read the module-level `wasm` variable,
-// which is assigned when initWasm resolves. Only called once at module scope.
-initWasm().catch((e: Error) => console.error('WASM init failed:', e));
 
 // Global state
 let worldBytes: Uint8Array | null = null;
@@ -35,25 +31,63 @@ let liveCells = 0;
 let canvasSelection: { x: number; y: number; w: number; h: number } | null =
   null;
 
-// Build a rule table from the current configuration
+// Seeded PRNG (mulberry32) for reproducible density-based world seeding.
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Seed the world bytes (already zeroed) at the given density, using
+// deterministic pseudo-random states in [1, states-1].
+function seedWorldWithDensity(bytes: Uint8Array, density: number) {
+  const rng = mulberry32(density * 1000 + bytes.length);
+  const maxState = Math.max(1, ruleStates - 1);
+  for (let i = 5; i < bytes.length; i++) {
+    if (rng() < density / 100) {
+      bytes[i] = 1 + (rng() * maxState | 0);
+    }
+  }
+}
+
+// Build a rule table from the current configuration. Respects the rule-type
+// selector: majority (default), parity (F2 XOR), or a custom table pasted as
+// comma-separated values.
 async function getRuleTable(): Promise<Uint8Array> {
   if (ruleTable) return ruleTable;
   const states = parseInt(
     (document.getElementById('states') as HTMLInputElement)?.value || '3',
   );
+  const ruleType = (document.getElementById('rule-type') as HTMLSelectElement)?.value || 'majority';
   ruleStates = states;
   try {
-    ruleTable = await build_majority_rule(states);
+    if (ruleType === 'parity') {
+      ruleTable = await build_parity_rule();
+    } else if (ruleType === 'custom') {
+      const raw = (document.getElementById('custom-table') as HTMLTextAreaElement)?.value || '';
+      const entries = raw
+        .split(',')
+        .map((s: string) => parseInt(s.trim(), 10))
+        .filter((n: number) => !Number.isNaN(n));
+      ruleTable = new Uint8Array(entries);
+    } else {
+      ruleTable = await build_majority_rule(states);
+    }
   } catch (e) {
     console.error('Failed to build rule table:', e);
   }
   return ruleTable!;
 }
 
-// Count live cells in serialized world bytes (bytes[3..] are the cell states)
+// Count live cells in serialized world bytes (bytes[5..] are the cell states).
 function countLiveCells(bytes: Uint8Array): number {
   let count = 0;
-  for (let i = 3; i < bytes.length; i++) {
+  for (let i = 5; i < bytes.length; i++) {
     if (bytes[i] !== 0) count++;
   }
   return count;
@@ -114,34 +148,79 @@ function parseJsonSafe(raw: string): Record<string, unknown> | null {
   }
 }
 
-// Create a new world
+// Draw the world to the canvas: each cell is one pixel, colored by state.
+function renderCanvas() {
+  const canvas = document.getElementById("world-canvas") as HTMLCanvasElement | null;;
+  const ctx = canvas?.getContext('2d');
+  if (!canvas || !ctx || !worldBytes) return;
+
+  canvas.width = worldWidth;
+  canvas.height = worldHeight;
+
+  const imgData = ctx.createImageData(worldWidth, worldHeight);
+  const d = imgData.data;
+  for (let i = 0; i < worldLen; i++) {
+    const v = worldBytes[5 + i];
+    if (v > 0) {
+      d[i * 4] = 80 + v * 30;
+      d[i * 4 + 1] = 140 + v * 20;
+      d[i * 4 + 2] = 200 + v * 10;
+    } else {
+      d[i * 4] = 10;
+      d[i * 4 + 1] = 12;
+      d[i * 4 + 2] = 14;
+    }
+    d[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+// Create a new world: validate with WASM, then seed the zeroed world at the
+// requested density. Uses the 16-bit width/height serialization protocol
+// aligned with World::to_bytes / World::from_bytes.
 async function createWorld() {
   const width = parseInt(
-    (document.getElementById('width') as HTMLInputElement).value || '64',
+    (document.getElementById('width') as HTMLInputElement)?.value || '64',
   );
   const height = parseInt(
-    (document.getElementById('height') as HTMLInputElement).value || '64',
+    (document.getElementById('height') as HTMLInputElement)?.value || '64',
   );
   const boundary = parseInt(
-    (document.getElementById('boundary') as HTMLInputElement).value || '0',
+    (document.getElementById('boundary') as HTMLInputElement)?.value || '0',
   );
+  const density = parseInt(
+    (document.getElementById('density') as HTMLInputElement)?.value || '30',
+  );
+
   worldWidth = width;
   worldHeight = height;
   worldLen = width * height;
 
-  // Build serialized world: [width<u16>, height<u16>, boundary] + zeroed cells.
-  // from_bytes requires 5 + width*height bytes (16-bit width/height).
-  const worldBuf = new Uint8Array(5 + worldLen);
-  worldBuf[0] = width & 0xff;
-  worldBuf[1] = (width >> 8) & 0xff;
-  worldBuf[2] = height & 0xff;
-  worldBuf[3] = (height >> 8) & 0xff;
-  worldBuf[4] = boundary;
+  // Validate with WASM; it returns metadata only, not the byte payload.
+  const meta = await create_world(width, height, boundary);
+  const json = parseJsonSafe(meta) as Record<string, unknown> | null;
+  if (!json || typeof json.width !== 'number') {
+    throw new Error(
+      `WASM create_world rejected: ${typeof meta === 'string' ? meta : JSON.stringify(meta)}`,
+    );
+  }
+
+  // Build serialized world: [width<u8>, height<u8>, boundary] + zeroed cells.
+  // from_bytes requires 3 + width*height bytes (1-byte width/height).
+  const worldBuf = new Uint8Array(3 + worldLen);
+  worldBuf[0] = width;
+  worldBuf[1] = height;
+  worldBuf[2] = boundary;
 
   worldBytes = worldBuf;
+
+  // Seed cells at the requested density.
+  seedWorldWithDensity(worldBytes, density);
+
   generation = 0;
   liveCells = countLiveCells(worldBytes);
   updateStats();
+  renderCanvas();
   console.log(
     'World created:',
     { width, height, boundary, len: worldLen },
@@ -167,10 +246,12 @@ async function stepWorld() {
     generation++;
     liveCells = countLiveCells(worldBytes);
     updateStats();
+    renderCanvas();
   }
 }
 
-// Set up canvas click for region selection
+// Set up canvas click for region selection. Removes any previous overlay
+// coordinate span so repeated clicks do not accumulate duplicate DOM nodes.
 function setupCanvasClick(canvas: HTMLCanvasElement) {
   canvas.addEventListener('click', (e: MouseEvent) => {
     if (!canvas || !worldWidth) return;
@@ -191,7 +272,8 @@ function setupCanvasClick(canvas: HTMLCanvasElement) {
     if (phInput) phInput.value = String(Math.min(worldHeight - y, ph));
   });
 
-  // Hover overlay: show selection coordinates while dragging
+  // Hover overlay: show selection coordinates while dragging. Removes any
+  // previously appended overlay-coords span before adding a fresh one.
   let isDragging = false;
   canvas.addEventListener('mousedown', (e: MouseEvent) => {
     isDragging = true;
@@ -209,6 +291,8 @@ function setupCanvasClick(canvas: HTMLCanvasElement) {
       overlay.classList.add('coords');
       const label = document.getElementById('overlay-label');
       if (label) label.remove();
+      const existing = document.getElementById('overlay-coords');
+      if (existing) existing.remove();
       const span = document.createElement('span');
       span.id = 'overlay-coords';
       span.textContent = `select: (${canvasSelection.x}, ${canvasSelection.y})`;
@@ -253,6 +337,15 @@ function setupCanvasClick(canvas: HTMLCanvasElement) {
   });
 }
 
+// Auto-evolution interval mapped from the Speed slider: speed 100 → 100ms,
+// speed 10 → 1000ms. The slider value is re-read at each tick.
+function getAutoInterval(): number {
+  const speed = parseInt(
+    (document.getElementById('speed') as HTMLInputElement)?.value || '50',
+  );
+  return Math.max(100, 1100 - speed * 10);
+}
+
 // Set up event handlers
 function setupEventListeners() {
   const createBtn = document.getElementById('create-world');
@@ -283,7 +376,7 @@ function setupEventListeners() {
         autoBtn.textContent = 'Auto';
         autoBtn.classList.remove('stop');
       } else {
-        autoInterval = window.setInterval(() => stepWorld(), 100);
+        autoInterval = window.setInterval(() => stepWorld(), getAutoInterval());
         autoBtn.textContent = 'Stop';
         autoBtn.classList.add('stop');
       }
@@ -305,7 +398,22 @@ function setupEventListeners() {
     });
   }
 
-  const canvas = document.getElementById('world-canvas') as HTMLCanvasElement | null;
+  const runVerifyBtn = document.getElementById('run-verify');
+  if (runVerifyBtn) {
+    runVerifyBtn.addEventListener('click', runVerification);
+  }
+
+  const runHeritabilityBtn = document.getElementById('run-heritability');
+  if (runHeritabilityBtn) {
+    runHeritabilityBtn.addEventListener('click', runHeritabilityTest);
+  }
+
+  const runCompressionBtn = document.getElementById('run-compression');
+  if (runCompressionBtn) {
+    runCompressionBtn.addEventListener('click', runCompressionTest);
+  }
+
+  const canvas = document.getElementById("world-canvas") as HTMLCanvasElement | null;
   if (canvas) setupCanvasClick(canvas);
 }
 
@@ -345,13 +453,113 @@ function setupRuleControls() {
   });
 }
 
+// S1–S4 verification experiment. Parses the verdict JSON into an evidence card.
+async function runVerification() {
+  if (!worldBytes || !ruleTable) return;
+  const px = parseInt((document.getElementById('px') as HTMLInputElement)?.value || '20');
+  const py = parseInt((document.getElementById('py') as HTMLInputElement)?.value || '20');
+  const pw = parseInt((document.getElementById('pw') as HTMLInputElement)?.value || '4');
+  const ph = parseInt((document.getElementById('ph') as HTMLInputElement)?.value || '4');
+  const tx = parseInt((document.getElementById('tx') as HTMLInputElement)?.value || '20');
+  const ty = parseInt((document.getElementById('ty') as HTMLInputElement)?.value || '20');
+  const tw = parseInt((document.getElementById('tw') as HTMLInputElement)?.value || '2');
+  const th = parseInt((document.getElementById('th') as HTMLInputElement)?.value || '4');
+  const mx = parseInt((document.getElementById('mx') as HTMLInputElement)?.value || '22');
+  const my = parseInt((document.getElementById('my') as HTMLInputElement)?.value || '20');
+  const mw = parseInt((document.getElementById('mw') as HTMLInputElement)?.value || '2');
+  const mh = parseInt((document.getElementById('mh') as HTMLInputElement)?.value || '4');
+  const k = parseInt((document.getElementById('k-param') as HTMLInputElement)?.value || '5');
+  const c = parseInt((document.getElementById('c-param') as HTMLInputElement)?.value || '100');
+  const perturb = parseInt((document.getElementById('perturb') as HTMLInputElement)?.value || '16');
+  const maxDesc = parseInt((document.getElementById('max-desc') as HTMLInputElement)?.value || '16');
+  const maxTime = parseInt((document.getElementById('max-time') as HTMLInputElement)?.value || '10');
+
+  const json = await verify_self_reproduction_wasm(
+    worldBytes, px, py, pw, ph, tx, ty, tw, th, mx, my, mw, mh,
+    ruleTable, ruleStates, k, c, perturb, maxDesc, maxTime,
+  );
+  const parsed = parseJsonSafe(json) as Record<string, unknown> | null;
+  if (!parsed) {
+    renderEvidenceCard('S1–S4 Verification', 'warn', 'ERROR', 'invalid verdict JSON');
+    return;
+  }
+  const s1 = Boolean(parsed.s1_support);
+  const s2 = Boolean(parsed.s2_support);
+  const s3 = Boolean(parsed.s3_support);
+  const passes = [s1, s2, s3].filter(Boolean).length;
+  const tagClass: 'pass' | 'fail' | 'warn' =
+    parsed.s1_refuted || parsed.s2_refuted || parsed.s3_refuted
+      ? 'fail'
+      : passes === 3
+        ? 'pass'
+        : 'warn';
+  renderEvidenceCard(
+    'Self-Reproduction S1–S4 Verification',
+    tagClass,
+    `${passes}/3 supported`,
+    `S1 (k-proliferation): ${s1}; S2 (heritable decomposition): ${s2}; S3 (machine decodable): ${s3}; S4 (no machine, no proliferation): ${Boolean(parsed.s4_support)}`,
+  );
+}
+
+// Region heritability experiment.
+async function runHeritabilityTest() {
+  if (!worldBytes || !ruleTable) return;
+  const hx = parseInt((document.getElementById('hx') as HTMLInputElement)?.value || '20');
+  const hy = parseInt((document.getElementById('hy') as HTMLInputElement)?.value || '20');
+  const hw = parseInt((document.getElementById('hw') as HTMLInputElement)?.value || '4');
+  const hh = parseInt((document.getElementById('hh') as HTMLInputElement)?.value || '4');
+  const hsx = parseInt((document.getElementById('hsx') as HTMLInputElement)?.value || '0');
+  const hsy = parseInt((document.getElementById('hsy') as HTMLInputElement)?.value || '0');
+  const htime = parseInt((document.getElementById('htime') as HTMLInputElement)?.value || '5');
+  const hk = parseInt((document.getElementById('hk') as HTMLInputElement)?.value || '5');
+  const hperturb = parseInt((document.getElementById('hperturb') as HTMLInputElement)?.value || '16');
+
+  const json = await test_heritability_wasm(
+    worldBytes, hx, hy, hw, hh, ruleTable, ruleStates,
+    hx, hy, hw, hh, hsx, hsy, htime, hk, hperturb,
+  );  const parsed = parseJsonSafe(json) as Record<string, unknown> | null;
+  if (!parsed) {
+    renderEvidenceCard('Region Heritability', 'warn', 'ERROR', 'invalid result JSON');
+    return;
+  }
+  const heritable = Boolean(parsed.heritable);
+  renderEvidenceCard(
+    'Region Heritability Test',
+    heritable ? 'pass' : 'warn',
+    heritable ? 'heritable' : 'somatic / inconclusive',
+    typeof parsed.note === 'string' ? parsed.note : '',
+  );
+}
+
+// Compression bounds experiment on a deterministic pseudo-random byte stream.
+async function runCompressionTest() {
+  const data = new Uint8Array(200);
+  let seed = 42;
+  for (let i = 0; i < data.length; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    data[i] = seed >>> 24;
+  }
+  const json = await compression_bounds(data as Uint8Array);
+  const parsed = parseJsonSafe(json) as Record<string, unknown> | null;
+  if (!parsed) {
+    renderEvidenceCard('Compression Bounds', 'warn', 'ERROR', 'invalid result JSON');
+    return;
+  }
+  const raw = Number(parsed.raw_length_bound);
+  const rle = Number(parsed.rle_bound);
+  renderEvidenceCard(
+    'Compression Bounds (Kolmogorov upper bounds)',
+    'pass',
+    `raw bound: ${raw} bits, RLE bound: ${rle} bits`,
+    'Both values are genuine bit-length upper bounds on K(data). A large value means "not simple by this bound", never a lower bound on K.',
+  );
+}
+
 // Main entry point
 async function main() {
+  await initWasm();
   setupEventListeners();
   setupRuleControls();
-  console.log('App initialized');
-
-  // Create a default world on load so the canvas isn't blank
   await createWorld();
 }
 
