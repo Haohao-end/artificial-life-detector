@@ -883,11 +883,10 @@ async function runInterventionComparison(): Promise<void> {
       `original + perturbation over (${rx},${ry},${rw}x${rh}) evolved ${steps} step(s), ${countLiveCells(intervened)} live cells`;
 
     // Compare like with like: same state at the same generation.
-    let diffLive = 0;
+    const diffLive = countLiveCells(intervened) - countLiveCells(evolved);
     let diffCells = 0;
     for (let i = 9; i < worldLen; i++) {
       if (evolved[i] !== intervened[i]) diffCells++;
-      if (intervened[i] !== 0) diffLive++;
     }
     document.getElementById('stat-diff-live')!.textContent = String(diffLive);
     document.getElementById('stat-diff-cells')!.textContent = String(diffCells);
