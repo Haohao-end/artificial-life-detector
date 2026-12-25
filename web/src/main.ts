@@ -18,11 +18,49 @@ import initWasm, {
   verify_self_reproduction_wasm,
 } from './pkg/artificial_life_detector.js';
 
-// Preset experiments: auto-fill form fields so first-time users can start
-// immediately without filling out many coordinates.
+// Built-in initial patterns: deterministic lists of [x, y, state] triples.
+// These give real, reproducible initial structures instead of random density.
+const PATTERNS: Record<string, Array<[number, number, number]>> = {
+  none: [],
+  block: [[0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]],
+  glider: [
+    [0, 1, 1],
+    [1, 0, 1],
+    [1, 1, 1],
+    [2, 1, 1],
+    [1, 2, 1],
+  ],
+  crystal: (() => {
+    const cells: Array<[number, number, number]> = [];
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        cells.push([x, y, (x + y) % 2 === 0 ? 1 : 2]);
+      }
+    }
+    return cells;
+  })(),
+  codechip: (() => {
+    const cells: Array<[number, number, number]> = [];
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        // Left half = code (state 1), right half = machine (state 2).
+        cells.push([x, y, x < 2 ? 1 : 2]);
+      }
+    }
+    return cells;
+  })(),
+};
+
+// Preset experiments: auto-fill form fields and apply a real initial
+// pattern so the user can run directly after selecting.
 const PRESETS: Record<string, Record<string, string>> = {
   custom: {},
   evaluate: {
+    pattern: 'codechip',
+    'pattern-x': '10',
+    'pattern-y': '10',
+    width: '64', height: '64', boundary: '0', density: '0',
+    'rule-type': 'majority', states: '3',
     px: '10', py: '10', pw: '4', ph: '4',
     tx: '10', ty: '10', tw: '2', th: '4',
     mx: '12', my: '10', mw: '2', mh: '4',
@@ -30,7 +68,12 @@ const PRESETS: Record<string, Record<string, string>> = {
     perturb: '16', 'max-desc': '16', 'max-time': '10',
   },
   heritability: {
-    hx: '10', hy: '10', hw: '4', hh: '4',
+    pattern: 'crystal',
+    'pattern-x': '20',
+    'pattern-y': '20',
+    width: '64', height: '64', boundary: '0', density: '0',
+    'rule-type': 'majority', states: '3',
+    hx: '20', hy: '20', hw: '4', hh: '4',
     hsx: '0', hsy: '0', htime: '5',
     hk: '5', hperturb: '16',
   },
@@ -39,10 +82,27 @@ const PRESETS: Record<string, Record<string, string>> = {
 
 const PRESET_HINTS: Record<string, string> = {
   custom: 'Pick a preset to start, or configure your own experiment below.',
-  evaluate: 'Fill in the parent, code, and machine regions — or accept the defaults and run S1–S4 verification.',
-  heritability: 'Fill in the region and shift — or accept the defaults and test heritability.',
-  compression: 'No parameters needed. Click "Run Compression Bounds" to test algorithmic complexity upper bounds.',
+  evaluate: 'A 4x4 code|machine crystal is placed at (10,10). Run S1–S4 verification on the pre-selected regions.',
+  heritability: 'A 4x4 checkerboard crystal is placed at (20,20). Run the heritability test on the pre-selected region.',
+  compression: 'No world needed. Click "Run Compression Bounds" to test algorithmic complexity upper bounds.',
 };
+
+// Pattern base offset, set by the active preset.
+let patternOffset = { x: 0, y: 0 };
+
+// Place a named pattern into the serialized world bytes at (offsetX, offsetY).
+// The world bytes layout is [9-byte header][width*height cells row-major].
+function placePattern(patternName: string, offsetX: number, offsetY: number): void {
+  const pattern = PATTERNS[patternName] || [];
+  if (!worldBytes || !ruleStates) return;
+  for (const [px, py, state] of pattern) {
+    const wx = offsetX + px;
+    const wy = offsetY + py;
+    if (wx >= 0 && wx < worldWidth && wy >= 0 && wy < worldHeight) {
+      worldBytes[9 + wy * worldWidth + wx] = state;
+    }
+  }
+}
 
 function fillPreset(preset: string): void {
   const defaults = PRESETS[preset];
@@ -67,6 +127,47 @@ function fillPreset(preset: string): void {
   } else if (preset === 'custom') {
     if (simulationTab) (simulationTab as HTMLElement).click();
   }
+  // Apply the pattern and create the world immediately so the user can run
+  // directly. Only relevant for presets that define a non-trivial pattern.
+  if (defaults && defaults.pattern && defaults.pattern !== 'none') {
+    applyPresetWorld(defaults);
+  } else if (preset === 'custom') {
+    createWorld();
+  }
+}
+
+// Fill form fields from a preset, then build the world and apply the
+// preset's initial pattern. Used by fillPreset after the field fill.
+function applyPresetWorld(defaults: Record<string, string>): void {
+  // Ensure the width/height/boundary inputs reflect the preset.
+  const w = parseInt(defaults.width || '64', 10);
+  const h = parseInt(defaults.height || '64', 10);
+  const b = parseInt(defaults.boundary || '0', 10);
+  const p = (defaults.pattern || 'none') as keyof typeof PATTERNS;
+  const px = parseInt(defaults['pattern-x'] || '0', 10);
+  const py = parseInt(defaults['pattern-y'] || '0', 10);
+
+  worldWidth = w;
+  worldHeight = h;
+  worldLen = w * h;
+  worldBytes = new Uint8Array(9 + worldLen);
+  worldBytes[0] = (w >> 24) & 0xff;
+  worldBytes[1] = (w >> 16) & 0xff;
+  worldBytes[2] = (w >> 8) & 0xff;
+  worldBytes[3] = w & 0xff;
+  worldBytes[4] = (h >> 24) & 0xff;
+  worldBytes[5] = (h >> 16) & 0xff;
+  worldBytes[6] = (h >> 8) & 0xff;
+  worldBytes[7] = h & 0xff;
+  worldBytes[8] = b;
+
+  patternOffset = { x: px, y: py };
+  placePattern(p, px, py);
+
+  generation = 0;
+  liveCells = countLiveCells(worldBytes);
+  updateStats();
+  renderCanvas();
 }
 
 function setupPresetSelect(): void {
@@ -211,11 +312,10 @@ function parseJsonSafe(raw: string): Record<string, unknown> | null {
   }
 }
 
-// Draw the world to the canvas: each cell is one pixel, colored by state.
-function renderCanvas() {
-  const canvas = document.getElementById("world-canvas") as HTMLCanvasElement | null;
+// Draw the world to a named canvas: each cell is one pixel, colored by state.
+function drawWorldToCanvas(canvas: HTMLCanvasElement | null, bytes: Uint8Array | null) {
   const ctx = canvas?.getContext('2d');
-  if (!canvas || !ctx || !worldBytes) return;
+  if (!canvas || !ctx || !bytes) return;
 
   canvas.width = worldWidth;
   canvas.height = worldHeight;
@@ -223,7 +323,7 @@ function renderCanvas() {
   const imgData = ctx.createImageData(worldWidth, worldHeight);
   const d = imgData.data;
   for (let i = 0; i < worldLen; i++) {
-    const v = worldBytes[9 + i];
+    const v = bytes[9 + i];
     if (v > 0) {
       d[i * 4] = 80 + v * 30;
       d[i * 4 + 1] = 140 + v * 20;
@@ -236,6 +336,56 @@ function renderCanvas() {
     d[i * 4 + 3] = 255;
   }
   ctx.putImageData(imgData, 0, 0);
+}
+
+// Apply a deterministic pseudo-random perturbation over a region of the
+// serialized world. Uses an LCG so the intervention is reproducible.
+function applyPerturbationToBytes(
+  bytes: Uint8Array,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  states: number,
+  seed: number,
+): void {
+  const width = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+  const area = w * h;
+  let state = seed >>> 0;
+  for (let i = 0; i < area; i++) {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    const val = ((state >> 16) % states) >>> 0;
+    const idx = 9 + (y + Math.floor(i / w)) * width + (x + (i % w));
+    if (idx < bytes.length) bytes[idx] = val;
+  }
+}
+
+// Take the original world, apply a deterministic pseudo-random perturbation
+// over a region, then step forward by `generations` using the WASM core.
+// Returns the serialized intervention-world bytes.
+async function stepIntervenedWorld(
+  worldBytes: Uint8Array,
+  ruleTable: Uint8Array,
+  ruleStates: number,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  generations: number,
+): Promise<Uint8Array> {
+  const bytes = new Uint8Array(worldBytes);
+  applyPerturbationToBytes(bytes, rx, ry, rw, rh, ruleStates, 12345);
+  let current = bytes;
+  for (let i = 0; i < generations; i++) {
+    current = await step_world(current, ruleTable, ruleStates);
+  }
+  return current;
+}
+
+// Draw the world to the main canvas
+function renderCanvas() {
+  const canvas = document.getElementById("world-canvas") as HTMLCanvasElement | null;
+  drawWorldToCanvas(canvas, worldBytes);
 }
 
 // Create a new world: validate with WASM, then seed the zeroed world at the
@@ -285,6 +435,18 @@ async function createWorld() {
 
   // Seed cells at the requested density.
   seedWorldWithDensity(worldBytes, density);
+
+  // When density is 0 and a named pattern is selected, the pattern provides
+  // the initial structure.
+  if (density === 0) {
+    const patternSel = (document.getElementById('pattern') as HTMLSelectElement | null)?.value;
+    const patternX = parseInt((document.getElementById('pattern-x') as HTMLInputElement)?.value || '0', 10);
+    const patternY = parseInt((document.getElementById('pattern-y') as HTMLInputElement)?.value || '0', 10);
+    if (patternSel && PATTERNS[patternSel as keyof typeof PATTERNS]) {
+      patternOffset = { x: patternX, y: patternY };
+      placePattern(patternSel as keyof typeof PATTERNS, patternX, patternY);
+    }
+  }
 
   generation = 0;
   liveCells = countLiveCells(worldBytes);
@@ -482,6 +644,16 @@ function setupEventListeners() {
     runCompressionBtn.addEventListener('click', runCompressionTest);
   }
 
+  const toggleInterventionBtn = document.getElementById('toggle-intervention');
+  if (toggleInterventionBtn) {
+    toggleInterventionBtn.addEventListener('click', toggleInterventionView);
+  }
+
+  const runInterventionBtn = document.getElementById('run-intervention');
+  if (runInterventionBtn) {
+    runInterventionBtn.addEventListener('click', runInterventionComparison);
+  }
+
   const canvas = document.getElementById("world-canvas") as HTMLCanvasElement | null;
   if (canvas) setupCanvasClick(canvas);
 }
@@ -628,6 +800,70 @@ async function runCompressionTest() {
     `raw bound: ${raw} bits, RLE bound: ${rle} bits`,
     'Both values are genuine bit-length upper bounds on K(data). A large value means "not simple by this bound", never a lower bound on K.',
   );
+}
+
+// Toggle the original vs intervention comparison view.
+function toggleInterventionView(): void {
+  const view = document.getElementById('intervention-view');
+  const btn = document.getElementById('toggle-intervention');
+  if (!view || !btn) return;
+  const isActive = view.classList.toggle('active');
+  btn.textContent = isActive ? 'Hide Comparison' : 'Compare Intervention';
+  if (isActive) {
+    view.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+// Run the intervention comparison: original world side by side with the
+// intervention world (original + deterministic perturbation + evolution).
+async function runInterventionComparison(): Promise<void> {
+  const errEl = document.getElementById('intervention-error');
+  if (errEl) errEl.style.display = 'none';
+  if (!worldBytes || !ruleTable) {
+    const errEl = document.getElementById('intervention-error');
+    if (errEl) {
+      errEl.textContent = 'Create a world first.';
+      errEl.style.display = 'block';
+    }
+    return;
+  }
+  const rx = parseInt((document.getElementById('interv-x') as HTMLInputElement)?.value || '10', 10);
+  const ry = parseInt((document.getElementById('interv-y') as HTMLInputElement)?.value || '10', 10);
+  const rw = parseInt((document.getElementById('interv-w') as HTMLInputElement)?.value || '4', 10);
+  const rh = parseInt((document.getElementById('interv-h') as HTMLInputElement)?.value || '4', 10);
+  const steps = parseInt((document.getElementById('interv-steps') as HTMLInputElement)?.value || '5', 10);
+  const seed = parseInt((document.getElementById('interv-seed') as HTMLInputElement)?.value || '12345', 10);
+  if (rw < 1 || rh < 1 || steps < 1) {
+    const errEl = document.getElementById('intervention-error');
+    if (errEl) {
+      errEl.textContent = 'Region must be at least 1x1 and steps at least 1.';
+      errEl.style.display = 'block';
+    }
+    return;
+  }
+
+  // Draw original.
+  const origCanvas = document.getElementById('orig-canvas') as HTMLCanvasElement | null;
+  drawWorldToCanvas(origCanvas, worldBytes);
+  document.getElementById('orig-meta')!.textContent = `generation ${generation}, ${liveCells} live cells`;
+
+  // Evolve the intervention world.
+  const intervened = await stepIntervenedWorld(worldBytes, ruleTable, ruleStates, rx, ry, rw, rh, steps);
+  const intervCanvas = document.getElementById('interv-canvas') as HTMLCanvasElement | null;
+  drawWorldToCanvas(intervCanvas, intervened);
+  document.getElementById('interv-meta')!.textContent = `original + perturbation over (${rx},${ry},${rw}x${rh}) evolved ${steps} step(s)`;
+
+  // Compare statistics.
+  let diffLive = 0;
+  let diffCells = 0;
+  for (let i = 9; i < worldLen; i++) {
+    if (intervened[i] !== worldBytes[i]) diffCells++;
+  }
+  for (let i = 9; i < worldLen; i++) {
+    if (intervened[i] !== 0) diffLive++;
+  }
+  document.getElementById('stat-diff-live')!.textContent = String(diffLive);
+  document.getElementById('stat-diff-cells')!.textContent = String(diffCells);
 }
 
 // Main entry point

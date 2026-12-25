@@ -41,6 +41,24 @@
         <div class="panel">
           <h2>World Settings</h2>
           <label>
+            Initial pattern
+            <select id="pattern">
+              <option value="none">Random (density-based)</option>
+              <option value="block">Stable block (2x2)</option>
+              <option value="glider">Glider</option>
+              <option value="crystal">Checkerboard crystal (4x4)</option>
+              <option value="codechip">Code/machine chip (code=1, machine=2)</option>
+            </select>
+          </label>
+          <div class="form-grid">
+            <label>Pattern X
+              <input type="number" id="pattern-x" value="0" min="0">
+            </label>
+            <label>Pattern Y
+              <input type="number" id="pattern-y" value="0" min="0">
+            </label>
+          </div>
+          <label>
             Width
             <input type="number" id="width" value="64" min="4" >
           </label>
@@ -190,6 +208,7 @@
           <div id="stat-live" class="stat-pill"><strong>0</strong><span>Live cells</span></div>
           <div id="stat-delimited" class="stat-pill"><strong>0</strong><span>Delimited boxes</span></div>
         </div>
+        <button id="toggle-intervention" class="secondary" style="align-self:center;">Compare Intervention</button>
       </section>
 
       <!-- RIGHT COLUMN: evidence -->
@@ -203,6 +222,56 @@
         </div>
       </section>
     </main>
+
+    <!-- INTERVENTION COMPARISON VIEW (hidden by default, shown via Compare Intervention) -->
+    <div id="intervention-view" class="intervention-panel">
+      <div class="panel">
+        <h2>Original vs Intervention — Side-by-Side</h2>
+        <p class="hint">The intervention world is the original world with a deterministic pseudo-random perturbation over a selected region, evolved forward with the same rule.</p>
+        <div class="form-grid">
+          <label>Perturb X
+            <input type="number" id="interv-x" value="10">
+          </label>
+          <label>Perturb Y
+            <input type="number" id="interv-y" value="10">
+          </label>
+          <label>Perturb W
+            <input type="number" id="interv-w" value="4">
+          </label>
+          <label>Perturb H
+            <input type="number" id="interv-h" value="4">
+          </label>
+          <label>Steps
+            <input type="number" id="interv-steps" value="5" min="1">
+          </label>
+          <label>Perturb seed
+            <input type="number" id="interv-seed" value="12345" min="0" max="999999">
+          </label>
+        </div>
+        <button id="run-intervention">Run Comparison</button>
+        <div id="intervention-error" class="hint" style="color:var(--red);display:none;"></div>
+      </div>
+      <div class="intervention-row">
+        <div>
+          <div class="intervention-label">Original World</div>
+          <div class="intervention-meta" id="orig-meta">generation 0, 0 live cells</div>
+          <div class="canvas-container">
+            <canvas id="orig-canvas" width="640" height="640"></canvas>
+          </div>
+        </div>
+        <div>
+          <div class="intervention-label">Intervention World</div>
+          <div class="intervention-meta" id="interv-meta">—</div>
+          <div class="canvas-container">
+            <canvas id="interv-canvas" width="640" height="640"></canvas>
+          </div>
+        </div>
+      </div>
+      <div class="intervention-stats">
+        <div class="stat-pill"><strong id="stat-diff-live">—</strong><span>Difference: live cells</span></div>
+        <div class="stat-pill"><strong id="stat-diff-cells">—</strong><span>Difference: cells changed</span></div>
+      </div>
+    </div>
   </div>
 </body>
 </html>
