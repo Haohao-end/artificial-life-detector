@@ -38,8 +38,7 @@ body {
 
 #app {
   display: grid;
-  /* Left sidebar (settings) / center canvas / right evidence panel */
-  grid-template-columns: 280px minmax(0, 1fr) 340px;
+  grid-template-rows: auto 1fr;
   min-height: 100vh;
 }
 
@@ -56,6 +55,14 @@ header {
   position: sticky;
   top: 0;
   z-index: 20;
+}
+
+/* ---------- Layout grid (sidebar / canvas / evidence) ---------- */
+main {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr) 340px;
+  min-height: 0;
+  overflow: hidden;
 }
 
 h1 {
@@ -569,7 +576,7 @@ canvas {
 
 /* ---------- Responsive ---------- */
 @media (max-width: 1200px) {
-  #app {
+  main {
     grid-template-columns: 260px minmax(0, 1fr) 300px;
   }
   .sidebar { padding: 10px; }
@@ -577,8 +584,8 @@ canvas {
 }
 
 @media (max-width: 900px) {
-  #app {
-    grid-template-columns: 240px 1fr 0;
+  main {
+    grid-template-columns: 240px minmax(0, 1fr) 0;
   }
   .evidence-panel {
     display: none;
