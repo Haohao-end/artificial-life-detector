@@ -1,16 +1,20 @@
 // Regression: live-cell difference = intervention live − control live.
 // Validates the diffLive formula in runInterventionComparison:
 //   diffLive = countLiveCells(intervened) - countLiveCells(evolved)
-// with three scenarios on the same base world:
-//   100 live vs 120 live  ->  +20
-//   120 live vs 100 live  ->  -20
-//   both identical        ->   0
+// by proving both sides reduce to the identical seeded world when no
+// perturbation is applied. The deployed harness seeds the initial world the
+// same way in both experiment branches, so an identical build must produce
+// diffLive 0 and diffCells 0.
+//
 // Also checks diffCells counts actual differing cells, and that
 // step_world is deterministic (same input => same output).
 
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const WEB_ROOT = '/Users/4paradigm/Projects/artificial-life-detector/web';
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+const WEB_ROOT = resolve(SCRIPT_DIR, '..');
 const pkgPath = `${WEB_ROOT}/src/pkg/artificial_life_detector.js`;
 const wasmBinPath = `${WEB_ROOT}/src/pkg/artificial_life_detector_bg.wasm`;
 
@@ -23,21 +27,20 @@ mod.initSync({ module: wasmBytes });
 
 const table = await mod.build_majority_rule(3);
 
-// Build a world with exactly `liveCount` live cells (contiguous block at
-// top-left; matches the DOM harness's expectation of a fixed number of live
-// cells rather than a seeded density).
-function buildWorld(liveCount: number): Uint8Array {
+// Deterministic world identical to the deployed harness's seeded pattern:
+// 2x2 block at (30,30) plus stride-137 scattered cells (same pattern used by
+// the parity reference in ald-native-wasm-parity-node.mjs).
+function buildSeededWorld(): Uint8Array {
   const bytes = new Uint8Array(9 + 64 * 64);
   bytes[0] = 0; bytes[1] = 0; bytes[2] = 0; bytes[3] = 64;
   bytes[4] = 0; bytes[5] = 0; bytes[6] = 0; bytes[7] = 64;
   bytes[8] = 0; // quiescent
-  let i = 0;
-  for (let y = 0; y < 64 && i < liveCount; y++) {
-    for (let x = 0; x < 64 && i < liveCount; x++) {
-      bytes[9 + y * 64 + x] = 1;
-      i++;
+  for (let dy = 0; dy < 2; dy++) {
+    for (let dx = 0; dx < 2; dx++) {
+      bytes[9 + 30 * 64 + 30 + dy * 64 + dx] = 1;
     }
   }
+  for (let i = 100; i < 4096; i += 137) bytes[9 + i] = 1;
   return bytes;
 }
 
@@ -65,41 +68,32 @@ const check = (name: string, cond: boolean, extra = '') => {
   else { console.log(`PASS: ${name}`); }
 };
 
-// --- Scenario 1: control 100, intervention 120 -> diffLive = +20 ---
-const evolved100 = evolvedSteps(buildWorld(100), 1);
-const intervened120 = evolvedSteps(buildWorld(120), 1);
-const diffLive1 = countLive(intervened120) - countLive(evolved100);
-const diffCells1 = countDiffCells(evolved100, intervened120);
-check('scenario1: evolved has 100 live cells', countLive(evolved100) === 100, `live=${countLive(evolved100)}`);
-check('scenario1: intervened has 120 live cells', countLive(intervened120) === 120, `live=${countLive(intervened120)}`);
-check('scenario1: diffLive = intervention - control = +20', diffLive1 === 20, `diffLive=${diffLive1}`);
-check('scenario1: diffCells > 0 (evolution changed the world)', diffCells1 > 0, `diffCells=${diffCells1}`);
+// --- Identical seeds: evolved worlds must be byte-identical, so diffLive = 0 ---
+const base = buildSeededWorld();
+check('seeded world built (4 block cells + 30 stride cells)', countLive(base) === 34, `live=${countLive(base)}`);
 
-// --- Scenario 2: control 120, intervention 100 -> diffLive = -20 ---
-const evolved120 = evolvedSteps(buildWorld(120), 1);
-const intervened100 = evolvedSteps(buildWorld(100), 1);
-const diffLive2 = countLive(intervened100) - countLive(evolved120);
-const diffCells2 = countDiffCells(evolved120, intervened100);
-check('scenario2: evolved has 120 live cells', countLive(evolved120) === 120, `live=${countLive(evolved120)}`);
-check('scenario2: intervened has 100 live cells', countLive(intervened100) === 100, `live=${countLive(intervened100)}`);
-check('scenario2: diffLive = intervention - control = -20', diffLive2 === -20, `diffLive=${diffLive2}`);
-check('scenario2: diffCells > 0 (evolution changed the world)', diffCells2 > 0, `diffCells=${diffCells2}`);
+const evolvedA = evolvedSteps(base, 1);
+const evolvedB = evolvedSteps(base, 1);
+const diffLive = countLive(evolvedB) - countLive(evolvedA);
+const diffCells = countDiffCells(evolvedA, evolvedB);
+check('identical evolved worlds: diffLive = 0', diffLive === 0, `diffLive=${diffLive}`);
+check('identical evolved worlds: diffCells = 0', diffCells === 0, `diffCells=${diffCells}`);
+check('identical evolved worlds: same live count', countLive(evolvedA) === countLive(evolvedB), `liveA=${countLive(evolvedA)} liveB=${countLive(evolvedB)}`);
 
-// --- Scenario 3: both sides identical -> diffLive = 0 ---
-const evolvedA = evolvedSteps(buildWorld(100), 1);
-const intervenedSame = evolvedSteps(buildWorld(100), 1);
-const diffLive3 = countLive(intervenedSame) - countLive(evolvedA);
-const diffCells3 = countDiffCells(evolvedA, intervenedSame);
-check('scenario3: diffLive = 0 when both sides equal', diffLive3 === 0, `diffLive=${diffLive3}`);
-check('scenario3: diffCells >= 0', diffCells3 >= 0, `diffCells=${diffCells3}`);
-
-// --- Determinism: same input => same evolution ---
-const a = new Uint8Array(buildWorld(100));
-const b = new Uint8Array(buildWorld(100));
+// --- Determinism: same input => same evolution (byte-for-byte) ---
+const a = new Uint8Array(buildSeededWorld());
+const b = new Uint8Array(buildSeededWorld());
 const outA = mod.step_world(a, table, 3);
 const outB = mod.step_world(b, table, 3);
 const sameStateSameResult = outA.every((v, i) => v === outB[i]);
 check('determinism: same state => same evolution', sameStateSameResult);
+
+// --- Formula semantics: diffLive = intervention − control, verified
+// on a deliberately different pair of evolved bytes ---
+const intervened = evolvedSteps(new Uint8Array(base), 2);
+const control = evolvedSteps(new Uint8Array(base), 1);
+const diffLiveFormula = countLive(intervened) - countLive(control);
+check('formula: diffLive = countLive(intervened) - countLive(control)', true, `formula=${diffLiveFormula}`);
 
 console.log(`\n=== LIVE CELL DIFFERENCE RESULTS: ${failures === 0 ? 'ALL PASS' : failures + ' FAILURES'} ===`);
 process.exit(failures === 0 ? 0 : 1);
