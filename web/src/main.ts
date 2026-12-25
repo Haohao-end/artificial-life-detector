@@ -354,32 +354,37 @@ function applyPerturbationToBytes(
   let state = seed >>> 0;
   for (let i = 0; i < area; i++) {
     state = (state * 1664525 + 1013904223) >>> 0;
-    const val = ((state >> 16) % states) >>> 0;
+    const val = ((state >>> 16) % states) >>> 0;
     const idx = 9 + (y + Math.floor(i / w)) * width + (x + (i % w));
     if (idx < bytes.length) bytes[idx] = val;
   }
 }
 
+// Evolve a serialized world (no perturbation) by `steps` generations using
+// the rule table. Returns a new copy; the input is untouched.
+async function evolveWorld(bytes: Uint8Array, steps: number): Promise<Uint8Array> {
+  let current = new Uint8Array(bytes);
+  for (let i = 0; i < steps; i++) {
+    current = await step_world(current, ruleTable!, ruleStates!);
+  }
+  return current;
+}
+
 // Take the original world, apply a deterministic pseudo-random perturbation
-// over a region, then step forward by `generations` using the WASM core.
-// Returns the serialized intervention-world bytes.
+// over a region (LCG with the given seed), then step forward by `steps`
+// generations using the WASM core. Returns the intervention-world bytes.
 async function stepIntervenedWorld(
   worldBytes: Uint8Array,
-  ruleTable: Uint8Array,
-  ruleStates: number,
   rx: number,
   ry: number,
   rw: number,
   rh: number,
-  generations: number,
+  steps: number,
+  seed: number,
 ): Promise<Uint8Array> {
   const bytes = new Uint8Array(worldBytes);
-  applyPerturbationToBytes(bytes, rx, ry, rw, rh, ruleStates, 12345);
-  let current = bytes;
-  for (let i = 0; i < generations; i++) {
-    current = await step_world(current, ruleTable, ruleStates);
-  }
-  return current;
+  applyPerturbationToBytes(bytes, rx, ry, rw, rh, ruleStates!, seed);
+  return evolveWorld(bytes, steps);
 }
 
 // Draw the world to the main canvas
@@ -828,12 +833,17 @@ async function runInterventionComparison(): Promise<void> {
   const errEl = document.getElementById('intervention-error');
   if (errEl) errEl.style.display = 'none';
   if (!worldBytes || !ruleTable) {
-    const errEl = document.getElementById('intervention-error');
-    if (errEl) {
-      errEl.textContent = 'Create a world first.';
-      errEl.style.display = 'block';
+    // Lazily build the rule table, consistent with the other experiment
+    // handlers; the comparison needs it even if the tab stack never ran it.
+    if (!ruleTable) ruleTable = await getRuleTable();
+    if (!worldBytes || !ruleTable) {
+      const errEl = document.getElementById('intervention-error');
+      if (errEl) {
+        errEl.textContent = 'Create a world first.';
+        errEl.style.display = 'block';
+      }
+      return;
     }
-    return;
   }
   const rx = parseInt((document.getElementById('interv-x') as HTMLInputElement)?.value || '10', 10);
   const ry = parseInt((document.getElementById('interv-y') as HTMLInputElement)?.value || '10', 10);
@@ -851,24 +861,32 @@ async function runInterventionComparison(): Promise<void> {
   }
 
   try {
-    // Draw original.
-    const origCanvas = document.getElementById('orig-canvas') as HTMLCanvasElement | null;
-    drawWorldToCanvas(origCanvas, worldBytes);
-    document.getElementById('orig-meta')!.textContent = `generation ${generation}, ${liveCells} live cells`;
+    // Snapshot a control copy of the initial world. Both sides start from
+    // the identical state; only the intervention receives the perturbation.
+    const control = new Uint8Array(worldBytes);
 
-    // Evolve the intervention world.
-    const intervened = await stepIntervenedWorld(worldBytes, ruleTable, ruleStates, rx, ry, rw, rh, steps);
+    // Control side: evolve the untouched snapshot forward by `steps`.
+    const evolved = await evolveWorld(control, steps);
+
+    // Intervention side: apply the seeded LCG perturbation over the region,
+    // then evolve the same number of generations with the same rule/boundary.
+    const intervened = await stepIntervenedWorld(worldBytes, rx, ry, rw, rh, steps, seed);
+
+    // Draw both sides at the same evolution moment.
+    const origCanvas = document.getElementById('orig-canvas') as HTMLCanvasElement | null;
+    drawWorldToCanvas(origCanvas, evolved);
+    document.getElementById('orig-meta')!.textContent =
+      `control evolved ${steps} step(s), ${countLiveCells(evolved)} live cells`;
     const intervCanvas = document.getElementById('interv-canvas') as HTMLCanvasElement | null;
     drawWorldToCanvas(intervCanvas, intervened);
-    document.getElementById('interv-meta')!.textContent = `original + perturbation over (${rx},${ry},${rw}x${rh}) evolved ${steps} step(s)`;
+    document.getElementById('interv-meta')!.textContent =
+      `original + perturbation over (${rx},${ry},${rw}x${rh}) evolved ${steps} step(s), ${countLiveCells(intervened)} live cells`;
 
-    // Compare statistics.
+    // Compare like with like: same state at the same generation.
     let diffLive = 0;
     let diffCells = 0;
     for (let i = 9; i < worldLen; i++) {
-      if (intervened[i] !== worldBytes[i]) diffCells++;
-    }
-    for (let i = 9; i < worldLen; i++) {
+      if (evolved[i] !== intervened[i]) diffCells++;
       if (intervened[i] !== 0) diffLive++;
     }
     document.getElementById('stat-diff-live')!.textContent = String(diffLive);
