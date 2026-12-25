@@ -38,15 +38,15 @@ async function main() {
   });
 
   // Register and immediately activate a fresh service worker so stale SW
-  // caches from previous visits cannot serve outdated WASM/JS.
+  // caches from previous visits cannot serve outdated WASM/JS. Skip if the
+  // browser has no service worker API (e.g. headless Chrome in this env).
   await page.evaluate(async () => {
+    if (!('serviceWorker' in navigator)) return;
     const registrations = await navigator.serviceWorker.getRegistrations();
     for (const reg of registrations) {
       await reg.unregister();
     }
-    if ('serviceWorker' in navigator) {
-      await navigator.serviceWorker.register('/sw.js').catch(() => {});
-    }
+    await navigator.serviceWorker.register('/sw.js').catch(() => {});
   });
   const stats = {
     gen: () => page.evaluate(() => {
