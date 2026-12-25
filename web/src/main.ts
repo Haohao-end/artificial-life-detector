@@ -842,28 +842,36 @@ async function runInterventionComparison(): Promise<void> {
     return;
   }
 
-  // Draw original.
-  const origCanvas = document.getElementById('orig-canvas') as HTMLCanvasElement | null;
-  drawWorldToCanvas(origCanvas, worldBytes);
-  document.getElementById('orig-meta')!.textContent = `generation ${generation}, ${liveCells} live cells`;
+  try {
+    // Draw original.
+    const origCanvas = document.getElementById('orig-canvas') as HTMLCanvasElement | null;
+    drawWorldToCanvas(origCanvas, worldBytes);
+    document.getElementById('orig-meta')!.textContent = `generation ${generation}, ${liveCells} live cells`;
 
-  // Evolve the intervention world.
-  const intervened = await stepIntervenedWorld(worldBytes, ruleTable, ruleStates, rx, ry, rw, rh, steps);
-  const intervCanvas = document.getElementById('interv-canvas') as HTMLCanvasElement | null;
-  drawWorldToCanvas(intervCanvas, intervened);
-  document.getElementById('interv-meta')!.textContent = `original + perturbation over (${rx},${ry},${rw}x${rh}) evolved ${steps} step(s)`;
+    // Evolve the intervention world.
+    const intervened = await stepIntervenedWorld(worldBytes, ruleTable, ruleStates, rx, ry, rw, rh, steps);
+    const intervCanvas = document.getElementById('interv-canvas') as HTMLCanvasElement | null;
+    drawWorldToCanvas(intervCanvas, intervened);
+    document.getElementById('interv-meta')!.textContent = `original + perturbation over (${rx},${ry},${rw}x${rh}) evolved ${steps} step(s)`;
 
-  // Compare statistics.
-  let diffLive = 0;
-  let diffCells = 0;
-  for (let i = 9; i < worldLen; i++) {
-    if (intervened[i] !== worldBytes[i]) diffCells++;
+    // Compare statistics.
+    let diffLive = 0;
+    let diffCells = 0;
+    for (let i = 9; i < worldLen; i++) {
+      if (intervened[i] !== worldBytes[i]) diffCells++;
+    }
+    for (let i = 9; i < worldLen; i++) {
+      if (intervened[i] !== 0) diffLive++;
+    }
+    document.getElementById('stat-diff-live')!.textContent = String(diffLive);
+    document.getElementById('stat-diff-cells')!.textContent = String(diffCells);
+  } catch (e) {
+    const errEl = document.getElementById('intervention-error');
+    if (errEl) {
+      errEl.textContent = `Intervention comparison failed: ${e instanceof Error ? e.message : String(e)}`;
+      errEl.style.display = 'block';
+    }
   }
-  for (let i = 9; i < worldLen; i++) {
-    if (intervened[i] !== 0) diffLive++;
-  }
-  document.getElementById('stat-diff-live')!.textContent = String(diffLive);
-  document.getElementById('stat-diff-cells')!.textContent = String(diffCells);
 }
 
 // Main entry point
