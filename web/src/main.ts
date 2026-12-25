@@ -696,7 +696,11 @@ function setupRuleControls() {
 
 // S1–S4 verification experiment. Parses the verdict JSON into an evidence card.
 async function runVerification() {
-  if (!worldBytes || !ruleTable) return;
+  if (!worldBytes) return;
+  if (!ruleTable) {
+    ruleTable = await getRuleTable();
+    if (!ruleTable) return;
+  }
   const px = parseInt((document.getElementById('px') as HTMLInputElement)?.value || '20');
   const py = parseInt((document.getElementById('py') as HTMLInputElement)?.value || '20');
   const pw = parseInt((document.getElementById('pw') as HTMLInputElement)?.value || '4');
@@ -750,7 +754,11 @@ async function runVerification() {
 
 // Region heritability experiment.
 async function runHeritabilityTest() {
-  if (!worldBytes || !ruleTable) return;
+  if (!worldBytes) return;
+  if (!ruleTable) {
+    ruleTable = await getRuleTable();
+    if (!ruleTable) return;
+  }
   const hx = parseInt((document.getElementById('hx') as HTMLInputElement)?.value || '20');
   const hy = parseInt((document.getElementById('hy') as HTMLInputElement)?.value || '20');
   const hw = parseInt((document.getElementById('hw') as HTMLInputElement)?.value || '4');
